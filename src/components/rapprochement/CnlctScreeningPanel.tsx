@@ -785,10 +785,10 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({ savedR
                       m.status === "CONFIRMED"
                         ? "border-rose-400 bg-rose-50/20 dark:bg-rose-950/20"
                         : m.status === "DISMISSED"
-                        ? "border-slate-200 dark:border-slate-800 opacity-60"
-                        : m.score >= 90
-                        ? "border-amber-400 bg-amber-50/20 dark:bg-amber-950/20"
-                        : "border-slate-200 dark:border-slate-800"
+                          ? "border-slate-200 dark:border-slate-800 opacity-60"
+                          : m.score >= 90
+                            ? "border-amber-400 bg-amber-50/20 dark:bg-amber-950/20"
+                            : "border-slate-200 dark:border-slate-800"
                     )}
                   >
                     <CardContent className="p-4 md:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -816,8 +816,8 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({ savedR
                             m.score >= 95
                               ? "bg-rose-600 text-white"
                               : m.score >= 88
-                              ? "bg-amber-500 text-white"
-                              : "bg-indigo-500 text-white"
+                                ? "bg-amber-500 text-white"
+                                : "bg-indigo-500 text-white"
                           )}
                         >
                           Concordance : {m.score}%
@@ -1006,7 +1006,7 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({ savedR
                 </p>
               </div>
             </div>
-          </CardContent>
+          </Card>
         </TabsContent>
       </Tabs>
     </div>
