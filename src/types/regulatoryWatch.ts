@@ -55,6 +55,18 @@ export interface RegulatorySourceItem {
 
 export const REGULATORY_SOURCES_DATA: RegulatorySourceItem[] = [
   {
+    source: 'JORT — Journal Officiel (JO 2026)',
+    url: 'https://juridoc.tn/fr/category/928',
+    perimetre: 'Lois, décrets, arrêtés et textes réglementaires parus au Journal Officiel (Assurances, CNLCT, LBA/FT)',
+    regleGestion: 'Extraire exclusivement les textes JORT impactant les assurances, le gel des avoirs (CNLCT), le CGA ou la LCB-FT et les signaler en Flash JORT.',
+  },
+  {
+    source: 'Juridoc.tn — Veille Assurances',
+    url: 'https://juridoc.tn/fr/category/208',
+    perimetre: 'Code des assurances, règlements CGA, lignes directrices LBA/FT, décisions BCT/CMF/CGA/CTAF, liste CNLCT',
+    regleGestion: 'Suivre les dernières parutions juridiques sectorielles (règlements, avenants, arrêtés) et vérifier leur date d’entrée en vigueur.',
+  },
+  {
     source: 'CGA',
     url: 'https://www.cga.gov.tn/index.php?L=0&id=28',
     perimetre: 'Code des assurances, autres textes, lignes directrices',

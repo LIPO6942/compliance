@@ -26,7 +26,7 @@ export function RegulatorySourcesCard() {
             </div>
           </div>
           <Badge variant="outline" className="text-xs font-mono font-bold text-sky-700 dark:text-sky-300 border-sky-300">
-            5 Référentiels Officiels
+            {REGULATORY_SOURCES_DATA.length} Référentiels Officiels
           </Badge>
         </div>
       </CardHeader>

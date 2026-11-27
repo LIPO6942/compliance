@@ -37,9 +37,70 @@ function sortRssItemsByDateDesc(items: any[]): any[] {
     return [...items].sort((a, b) => extractItemDate(b).getTime() - extractItemDate(a).getTime());
 }
 
+function decodeHtmlEntities(input: string): string {
+    return input
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/&amp;/gi, '&')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#0*39;|&apos;|&rsquo;|&lsquo;/gi, "'")
+        .replace(/&laquo;/gi, '«')
+        .replace(/&raquo;/gi, '»')
+        .replace(/&eacute;/gi, 'é')
+        .replace(/&egrave;/gi, 'è')
+        .replace(/&ecirc;/gi, 'ê')
+        .replace(/&agrave;/gi, 'à')
+        .replace(/&acirc;/gi, 'â')
+        .replace(/&ocirc;/gi, 'ô')
+        .replace(/&ucirc;/gi, 'û')
+        .replace(/&ugrave;/gi, 'ù')
+        .replace(/&ccedil;/gi, 'ç')
+        .replace(/&icirc;/gi, 'î')
+        .replace(/&iuml;/gi, 'ï')
+        .replace(/&deg;/gi, '°')
+        .replace(/&#(\d+);/g, (_m, dec) => String.fromCharCode(Number(dec)))
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+function parseFrenchDateToIso(input?: string): string {
+    if (!input) return new Date().toISOString().split('T')[0];
+    const clean = input.trim();
+
+    // Format DD/MM/YYYY
+    const slashMatch = clean.match(/(\d{2})\/(\d{2})\/(\d{4})/);
+    if (slashMatch) {
+        return `${slashMatch[3]}-${slashMatch[2]}-${slashMatch[1]}`;
+    }
+
+    // Format français littéral (ex: "04 Novembre 2026", "décembre 2025", "11 Novembre 2022")
+    const months: Record<string, string> = {
+        janvier: '01', janv: '01', février: '02', fevrier: '02', févr: '02', fevr: '02',
+        mars: '03', avril: '04', mai: '05', juin: '06', juillet: '07', juil: '07',
+        août: '08', aout: '08', septembre: '09', sept: '09', octobre: '10', oct: '10',
+        novembre: '11', nov: '11', décembre: '12', decembre: '12', déc: '12', dec: '12',
+    };
+    const literalMatch = clean.toLowerCase().match(/(?:(\d{1,2})\s+)?(janvier|janv|février|fevrier|févr|fevr|mars|avril|mai|juin|juillet|juil|août|aout|septembre|sept|octobre|oct|novembre|nov|décembre|decembre|déc|dec)\s+(20\d{2})/);
+    if (literalMatch) {
+        const day = (literalMatch[1] || '01').padStart(2, '0');
+        const month = months[literalMatch[2]] || '01';
+        const year = literalMatch[3];
+        return `${year}-${month}-${day}`;
+    }
+
+    return new Date().toISOString().split('T')[0];
+}
+
 function isJortText(title: string, description: string = '', source?: string): boolean {
     const text = `${title} ${description}`.toLowerCase();
-    return source === 'JORT' || /\bjort\b/i.test(text) || text.includes('الرائد الرسمي') || text.includes('iort.gov.tn');
+    return (
+        source === 'JORT' ||
+        /\bjort\b/i.test(text) ||
+        text.includes('journal officiel') ||
+        /\bj\s*o\s+\d+\/20\d{2}/i.test(text) ||
+        text.includes('الرائد الرسمي') ||
+        text.includes('iort.gov.tn')
+    );
 }
 
 function isInsuranceComplianceText(title: string, description: string = ''): boolean {
@@ -48,9 +109,13 @@ function isInsuranceComplianceText(title: string, description: string = ''): boo
         'assurance', 'assurances', 'assureur', 'assureurs', 'réassurance', 'bancassurance',
         'comité général des assurances', 'cga ', ' cga', 'mae assurance', 'code des assurances',
         'intermédiaire d\'assurance', 'intermédiaires d\'assurance', 'cgagréments',
-        'solvabilité', 'prudentiel', 'lcb-ft', 'lab-ft', 'lab/ft', 'blanchiment',
-        'financement du terrorisme', 'ctaf', 'cnlct', 'gel des avoirs', 'sanctions financières',
-        'gafi', 'fatf', 'conformité réglementaire', 'veille réglementaire', 'contrôle interne',
+        'actuaire', 'fonds de garantie des assurés', 'externalisation', 'convention d’indemnisation',
+        'convention d\'indemnisation', 'takaful', 'solvabilité', 'prudentiel',
+        'lcb-ft', 'lab-ft', 'lab/ft', 'lba/ft', 'blanchiment',
+        'financement du terrorisme', 'infractions terroristes', 'ctaf', 'cnlct',
+        'gel des avoirs', 'gel de biens', 'gel d’avoirs', 'gel d\'avoirs',
+        'sanctions financières', 'liste nationale', 'gafi', 'fatf',
+        'conformité réglementaire', 'veille réglementaire', 'contrôle interne',
         'inpdp', 'données personnelles', 'protection des données',
         'تأمين', 'التأمين', 'تأمينات', 'الهيئة العامة للتأمين', 'الامتثال', 'غسل الأموال',
         'تمويل الإرهاب', 'لجنة التحاليل المالية', 'تجميد الأموال', 'المعطيات الشخصية'
@@ -452,72 +517,278 @@ const fetchFromFATF = async (): Promise<NewsItem[]> => {
     }
 };
 
-// Fetcher for Juridoc.tn - Publications de conformité réglementaire tunisienne
-const fetchFromJuridocTN = async (): Promise<NewsItem[]> => {
+interface ParsedJuridocCard {
+    url: string;
+    title: string;
+    description: string;
+    date: string;
+    reference: string;
+}
+
+const JURIDOC_AJAX_HEADERS = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+    'X-Requested-With': 'XMLHttpRequest',
+    Accept: 'application/json, text/javascript, */*; q=0.01',
+};
+
+function parseJuridocAjaxCards(html: string): ParsedJuridocCard[] {
+    if (!html) return [];
+    const cards: ParsedJuridocCard[] = [];
+    const cardRegex = /<div class="doc(?:ument)?-card[^>]*data-url="([^"]+)"[^>]*>([\s\S]*?)<\/div>\s*(?=<div class="doc(?:ument)?-card|<\/div>\s*<div class="documents-list"|<\/div>\s*$|$)/gi;
+
+    let match: RegExpExecArray | null;
+    while ((match = cardRegex.exec(html)) !== null) {
+        const relUrl = match[1]?.trim() || '';
+        const block = match[2] || '';
+
+        const titleMatch = block.match(/<h3 class="doc-title">([\s\S]*?)<\/h3>/i);
+        const descMatch = block.match(/<p class="doc-description">([\s\S]*?)<\/p>/i);
+        const dateMatch = block.match(/Publi[ée]\s+le\s*:\s*(?:<strong>)?([^<]+)(?:<\/strong>)?/i);
+        const refMatch = block.match(/R[ée]f[ée]rence\s*:\s*(?:<strong>)?([^<]+)(?:<\/strong>)?/i);
+
+        const title = decodeHtmlEntities(titleMatch?.[1] || '');
+        const description = decodeHtmlEntities(descMatch?.[1] || '');
+        const date = parseFrenchDateToIso(decodeHtmlEntities(dateMatch?.[1] || ''));
+        const reference = decodeHtmlEntities(refMatch?.[1] || '');
+
+        if (title && relUrl) {
+            cards.push({
+                url: relUrl.startsWith('http') ? relUrl : `https://juridoc.tn${relUrl}`,
+                title,
+                description,
+                date,
+                reference,
+            });
+        }
+    }
+
+    return cards;
+}
+
+async function fetchJuridocAjaxEndpoint(endpointUrl: string): Promise<ParsedJuridocCard[]> {
     try {
-        const parser = createRssParser();
-        const results: NewsItem[] = [];
+        const res = await fetch(endpointUrl, {
+            headers: JURIDOC_AJAX_HEADERS,
+            cache: 'no-store',
+            signal: AbortSignal.timeout(7000),
+        });
+        if (!res.ok) return [];
+        const json = await res.json() as { success?: boolean; html?: string };
+        if (!json?.success || !json?.html) return [];
+        return parseJuridocAjaxCards(json.html);
+    } catch (err) {
+        console.warn(`[NEWS FLOW] Juridoc endpoint failed (${endpointUrl}):`, err);
+        return [];
+    }
+}
 
-        // Query 1: Publications sur juridoc.tn liées aux assurances / conformité
-        const query1 = encodeURIComponent('(site:juridoc.tn OR "juridoc.tn") (assurance OR conformité OR décret OR circulaire OR blanchiment OR CTAF OR CGA) when:90d');
-        const url1 = `https://news.google.com/rss/search?q=${query1}&hl=fr&gl=TN&ceid=TN:fr`;
+// 1. Source directe JURIDOC.TN — Veille Assurances, Règlements CGA, Lignes directrices LBA/FT & CNLCT
+const fetchFromJuridocAssurances = async (): Promise<NewsItem[]> => {
+    try {
+        const endpoints = [
+            'https://juridoc.tn/fr/les-dernieres-parutions/ajax?days=30&categorie=208', // Dernières parutions Assurances
+            'https://juridoc.tn/fr/category/215/ajax?page=1', // Règlements CGA Assurances
+            'https://juridoc.tn/fr/category/717/ajax?page=1', // Lignes directrices Assurances & CNLCT
+            'https://juridoc.tn/fr/category/566/ajax?page=1', // CNLCT : Liste nationale des sanctions
+            'https://juridoc.tn/fr/category/208/ajax?page=1', // Droit des assurances (Lois/Décrets/Arrêtés récents)
+        ];
 
-        // Query 2: Textes JORT liés spécifiquement à la conformité des assurances & veille conformité
-        const query2 = encodeURIComponent('"JORT" Tunisie (assurance OR assurances OR CGA OR CTAF OR blanchiment OR "LCB-FT" OR "code des assurances" OR "conformité réglementaire" OR INPDP) when:60d');
-        const url2 = `https://news.google.com/rss/search?q=${query2}&hl=fr&gl=TN&ceid=TN:fr`;
+        const settled = await Promise.allSettled(endpoints.map(fetchJuridocAjaxEndpoint));
+        const allCards = settled
+            .filter((r): r is PromiseFulfilledResult<ParsedJuridocCard[]> => r.status === 'fulfilled')
+            .flatMap((r) => r.value);
 
-        const [feed1, feed2] = await Promise.allSettled([
-            parser.parseURL(url1),
-            parser.parseURL(url2),
-        ]);
+        const seenUrls = new Set<string>();
+        const items: NewsItem[] = [];
 
-        const processItems = (items: any[]): NewsItem[] => {
-            return sortRssItemsByDateDesc(items)
-                .filter((item: any) => {
-                    if (!item.title || !item.link) return false;
+        for (const card of allCards) {
+            if (seenUrls.has(card.url)) continue;
+            seenUrls.add(card.url);
+
+            const fullLower = `${card.title} ${card.description}`.toLowerCase();
+            // Exclure la simple jurisprudence routière/civile non réglementaire
+            const isCourtRuling = /قرار تعقيبي|tribunal|cassation|jugement|j p \d+/i.test(`${card.title} ${card.reference}`);
+            if (isCourtRuling && !/lcb-ft|blanchiment|cga|ctaf|conformit/i.test(fullLower)) {
+                continue;
+            }
+
+            const isCnlctOrCga = /cnlct|gel des avoirs|gel de biens|comité général des assurances|cga|règlement|avenant/i.test(fullLower);
+            const desc = card.description
+                ? `${card.reference ? `[Réf: ${card.reference}] ` : ''}${card.description}`
+                : `${card.reference ? `Référence officielle : ${card.reference} — ` : ''}Publication juridique Assurances & Conformité sur Juridoc.tn.`;
+
+            items.push({
+                id: card.url,
+                title: card.title,
+                date: card.date,
+                source: 'Juridoc.tn',
+                description: desc,
+                url: card.url,
+                isHighPriority: true,
+                country: 'TN',
+                sector: 'assurance',
+                isFlash: isCnlctOrCga,
+                flashType: isCnlctOrCga ? 'CGA' : undefined,
+            });
+        }
+
+        items.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+        console.log(`[NEWS FLOW] Juridoc.tn Assurances direct: ${items.length} textes extraits.`);
+        return items.slice(0, 15);
+    } catch (error) {
+        console.error("[NEWS FLOW] Error in fetchFromJuridocAssurances:", error);
+        return [];
+    }
+};
+
+// 2. Source directe JORT Officiel (JO 2026 & Lois/Décrets/Arrêtés récents filtrés Assurances & Conformité)
+const fetchFromJortDirect = async (): Promise<NewsItem[]> => {
+    try {
+        const jortEndpoints = [
+            'https://juridoc.tn/fr/les-dernieres-parutions/ajax?days=45&categorie=399', // Lois/Décrets/Arrêtés parus au JORT (45j)
+            'https://juridoc.tn/fr/category/928/ajax?page=1', // JO 2026 Page 1 (20 derniers JORT)
+            'https://juridoc.tn/fr/category/928/ajax?page=2', // JO 2026 Page 2 (JORT précédents)
+        ];
+
+        const settled = await Promise.allSettled(jortEndpoints.map(fetchJuridocAjaxEndpoint));
+        const allCards = settled
+            .filter((r): r is PromiseFulfilledResult<ParsedJuridocCard[]> => r.status === 'fulfilled')
+            .flatMap((r) => r.value);
+
+        const seenUrls = new Set<string>();
+        const items: NewsItem[] = [];
+
+        for (const card of allCards) {
+            if (seenUrls.has(card.url)) continue;
+            seenUrls.add(card.url);
+
+            // RÈGLE STRICTE : N'extraire depuis la JORT QUE ce qui concerne la conformité et la veille des assurances
+            if (!isInsuranceComplianceText(card.title, card.description)) {
+                continue;
+            }
+
+            const refPrefix = card.reference ? `[${card.reference}] ` : '';
+            items.push({
+                id: card.url,
+                title: card.reference && !card.title.includes(card.reference) && /journal officiel/i.test(card.title)
+                    ? `${card.title} — Conformité / Assurances`
+                    : card.title,
+                date: card.date,
+                source: 'JORT',
+                description: card.description ? `${refPrefix}${card.description}` : `${refPrefix}Texte officiel JORT applicable à la veille conformité des assurances.`,
+                url: card.url,
+                isHighPriority: true,
+                country: 'TN',
+                sector: 'assurance',
+                isFlash: true,
+                flashType: 'JORT',
+            });
+        }
+
+        // Complément Google News JORT Assurances si peu de textes récents remontés
+        try {
+            const parser = createRssParser();
+            const qJort = encodeURIComponent('"JORT" Tunisie (assurance OR assurances OR CGA OR CTAF OR blanchiment OR "LCB-FT" OR "code des assurances") when:60d');
+            const feed = await parser.parseURL(`https://news.google.com/rss/search?q=${qJort}&hl=fr&gl=TN&ceid=TN:fr`);
+            if (feed?.items) {
+                for (const item of sortRssItemsByDateDesc(feed.items)) {
+                    if (!item.title || !item.link || seenUrls.has(item.link)) continue;
                     const desc = item.contentSnippet || '';
-                    if (isIrrelevantNoise(item.title, desc)) return false;
-                    return isInsuranceComplianceText(item.title, desc);
-                })
-                .slice(0, 15)
-                .map((item: any): NewsItem => {
-                    const itemDate = extractItemDate(item);
-                    let source: NewsItem['source'] = 'Google News';
-                    if (item.link.includes('juridoc.tn')) source = 'Juridoc.tn';
-                    else if (item.link.includes('bct.gov.tn')) source = 'BCT';
-                    else if (item.link.includes('iort.gov.tn')) source = 'JORT';
-                    else if (item.link.includes('cga.gov.tn')) source = 'CGA';
-                    else if (item.link.includes('ctaf.gov.tn')) source = 'CTAF';
+                    if (isForeignOrOffTopic(item.title, desc)) continue;
+                    if (!isInsuranceComplianceText(item.title, desc)) continue;
 
-                    const fullText = `${item.title} ${item.contentSnippet || ''}`.toLowerCase();
-                    const isTn = /tunisie|tunisien|tunisienne|tunis|cga|ctaf|jort|bct|inpdp|cmf|juridoc/i.test(fullText);
-
-                    return {
+                    seenUrls.add(item.link);
+                    items.push({
                         id: item.guid || item.link,
                         title: item.title,
-                        date: itemDate.toISOString().split('T')[0],
-                        source,
-                        description: item.contentSnippet || 'Information réglementaire tunisienne.',
+                        date: extractItemDate(item).toISOString().split('T')[0],
+                        source: 'JORT',
+                        description: desc || 'Publication JORT relative à la conformité des assurances.',
                         url: item.link,
-                        imageUrl: undefined,
-                        isHighPriority: isTn,
-                        country: isTn ? 'TN' : 'INTL',
-                    };
-                });
-        };
-
-        if (feed1.status === 'fulfilled' && feed1.value.items) {
-            results.push(...processItems(feed1.value.items));
-        }
-        if (feed2.status === 'fulfilled' && feed2.value.items) {
-            results.push(...processItems(feed2.value.items));
+                        isHighPriority: true,
+                        country: 'TN',
+                        sector: 'assurance',
+                        isFlash: true,
+                        flashType: 'JORT',
+                    });
+                }
+            }
+        } catch {
+            // Repli optionnel ignoré si erreur réseau
         }
 
-        console.log(`[NEWS FLOW] Juridoc.tn: ${results.length} articles trouvés.`);
-        return results;
-
+        items.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+        console.log(`[NEWS FLOW] JORT Officiel Assurances/Conformité: ${items.length} textes extraits.`);
+        return items.slice(0, 12);
     } catch (error) {
-        console.error("[NEWS FLOW] Error fetching from Juridoc.tn:", error);
+        console.error("[NEWS FLOW] Error in fetchFromJortDirect:", error);
+        return [];
+    }
+};
+
+// 3. Source directe CGA Officiel (cga.gov.tn — Règlements, Avenants & LBA/FT/P)
+const fetchFromCgaDirect = async (): Promise<NewsItem[]> => {
+    const pages = [
+        { url: 'https://www.cga.gov.tn/index.php?L=0&id=33', label: 'Règlement CGA' },
+        { url: 'https://www.cga.gov.tn/index.php?L=0&id=222', label: 'CGA LBA/FT/P' },
+    ];
+
+    try {
+        const responses = await Promise.allSettled(
+            pages.map(async (p) => {
+                const res = await fetch(p.url, {
+                    headers: { 'User-Agent': JURIDOC_AJAX_HEADERS['User-Agent'] },
+                    cache: 'no-store',
+                    signal: AbortSignal.timeout(7000),
+                });
+                if (!res.ok) return { label: p.label, html: '' };
+                return { label: p.label, html: await res.text() };
+            })
+        );
+
+        const seenUrls = new Set<string>();
+        const items: NewsItem[] = [];
+
+        for (const r of responses) {
+            if (r.status !== 'fulfilled' || !r.value.html) continue;
+            const { html, label } = r.value;
+            const linkRegex = /<a[^>]*href="(fileadmin\/[^"]*?\.pdf)"[^>]*>([\s\S]*?)<\/a>/gi;
+            let m: RegExpExecArray | null;
+            let countOnPage = 0;
+
+            while ((m = linkRegex.exec(html)) !== null && countOnPage < 6) {
+                const relPdf = m[1].trim();
+                const fullUrl = `https://www.cga.gov.tn/${relPdf}`;
+                const rawTitle = decodeHtmlEntities(m[2]);
+
+                if (!rawTitle || rawTitle.length < 15 || /^(cga|règlement)$/i.test(rawTitle) || seenUrls.has(fullUrl)) {
+                    continue;
+                }
+                seenUrls.add(fullUrl);
+                countOnPage++;
+
+                const isoDate = parseFrenchDateToIso(rawTitle);
+                items.push({
+                    id: fullUrl,
+                    title: rawTitle,
+                    date: isoDate,
+                    source: 'CGA',
+                    description: `${label} — Document officiel publié par le Comité Général des Assurances (Tunisie).`,
+                    url: fullUrl,
+                    isHighPriority: true,
+                    country: 'TN',
+                    sector: 'assurance',
+                    isFlash: true,
+                    flashType: 'CGA',
+                });
+            }
+        }
+
+        items.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+        console.log(`[NEWS FLOW] CGA Officiel: ${items.length} textes extraits.`);
+        return items.slice(0, 8);
+    } catch (error) {
+        console.error("[NEWS FLOW] Error in fetchFromCgaDirect:", error);
         return [];
     }
 };
@@ -658,11 +929,12 @@ async function translateNewsItem(item: NewsItem): Promise<NewsItem> {
     }
 
     // RÈGLE : Les assurances SONT traduites directement en français
-    // ainsi que les actualités internationales pertinentes
+    // ainsi que les actualités internationales pertinentes (sans retraduire les titres déjà en français de Juridoc/CGA/JORT)
     const isEnglishSource = ['AML Intelligence', 'ComplyAdvantage', 'KPMG', 'FATF', 'MarketAux'].includes(item.source);
     const hasArabic = /[\u0600-\u06FF]/.test(item.title);
+    const isFrenchInstitutional = ['Juridoc.tn', 'CGA', 'JORT'].includes(item.source) && !hasArabic;
 
-    if (isInsurance || isEnglishSource || hasArabic || !/[éèêàùçîôû]/.test(item.title)) {
+    if (!isFrenchInstitutional && (isInsurance || isEnglishSource || hasArabic || !/[éèêàùçîôû]/.test(item.title))) {
         const translation = await translateTextToFrench(item.title);
         if (translation && translation.sourceLang !== 'fr') {
             return {
@@ -715,8 +987,10 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
     diagnostics: NewsFeedDiagnostics;
 }> {
     const sourceFetchers: { name: string; fn: () => Promise<NewsItem[]> }[] = [
+        { name: 'Juridoc.tn Assurances', fn: fetchFromJuridocAssurances },
+        { name: 'JORT Officiel (JO 2026)', fn: fetchFromJortDirect },
+        { name: 'CGA Officiel', fn: fetchFromCgaDirect },
         { name: 'Google News TN', fn: fetchFromGoogleNewsRSS },
-        { name: 'Juridoc / JORT', fn: fetchFromJuridocTN },
         { name: 'Presse Arabe TN', fn: fetchFromArabicNews },
         { name: 'ComplyAdvantage', fn: fetchFromComplyAdvantage },
         { name: 'GAFI / FATF', fn: fetchFromFATF },
@@ -792,8 +1066,11 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
             isTunisiaRelated = true;
         }
 
-        const flash = detectRegulatoryFlash(item.title, item.description || '', item.source);
-        if (flash.isFlash) {
+        const detectedFlash = detectRegulatoryFlash(item.title, item.description || '', item.source);
+        const isFlash = Boolean(item.isFlash || detectedFlash.isFlash);
+        const flashType = item.flashType || detectedFlash.flashType;
+
+        if (isFlash) {
             isTunisiaRelated = true;
             score += (24 * 60 * 60 * 1000 * 90);
         }
@@ -804,8 +1081,8 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
             score,
             isHighPriority: isTunisiaRelated,
             country,
-            isFlash: flash.isFlash,
-            flashType: flash.flashType
+            isFlash,
+            flashType,
         };
     });
 
