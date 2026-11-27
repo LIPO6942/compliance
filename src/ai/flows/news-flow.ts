@@ -37,19 +37,48 @@ function sortRssItemsByDateDesc(items: any[]): any[] {
     return [...items].sort((a, b) => extractItemDate(b).getTime() - extractItemDate(a).getTime());
 }
 
-function isIrrelevantNoise(title: string, description: string = ''): boolean {
+function isJortText(title: string, description: string = '', source?: string): boolean {
     const text = `${title} ${description}`.toLowerCase();
-    const noiseKeywords = [
+    return source === 'JORT' || /\bjort\b/i.test(text) || text.includes('الرائد الرسمي') || text.includes('iort.gov.tn');
+}
+
+function isInsuranceComplianceText(title: string, description: string = ''): boolean {
+    const text = `${title} ${description}`.toLowerCase();
+    const relevantKeywords = [
+        'assurance', 'assurances', 'assureur', 'assureurs', 'réassurance', 'bancassurance',
+        'comité général des assurances', 'cga ', ' cga', 'mae assurance', 'code des assurances',
+        'intermédiaire d\'assurance', 'intermédiaires d\'assurance', 'cgagréments',
+        'solvabilité', 'prudentiel', 'lcb-ft', 'lab-ft', 'lab/ft', 'blanchiment',
+        'financement du terrorisme', 'ctaf', 'cnlct', 'gel des avoirs', 'sanctions financières',
+        'gafi', 'fatf', 'conformité réglementaire', 'veille réglementaire', 'contrôle interne',
+        'inpdp', 'données personnelles', 'protection des données',
+        'تأمين', 'التأمين', 'تأمينات', 'الهيئة العامة للتأمين', 'الامتثال', 'غسل الأموال',
+        'تمويل الإرهاب', 'لجنة التحاليل المالية', 'تجميد الأموال', 'المعطيات الشخصية'
+    ];
+    return relevantKeywords.some(kw => text.includes(kw));
+}
+
+function isForeignOrOffTopic(title: string, description: string = ''): boolean {
+    const text = `${title} ${description}`.toLowerCase();
+    const foreignNoise = [
+        'prim\'holstein', 'concours général agricole', 'tour de lombardie', 'paul seixas',
+        'bvmac', 'maroc :', 'france :', 'algérie :', 'organisation mondiale de santé',
         'motocycle', 'motocycles', 'vente des motos', 'motos en tunisie',
         'mondial 2030', 'sonarges', 'coupe du monde', 'ligue 1', 'football',
-        'tournoi', 'match amical', 'recette cuisine', 'météo tunisie'
+        'hélicoptères', 'république centrafricaine', 'concession de sel', 'antimicrobiens'
     ];
-    const hasExplicitCompliance = [
-        'assurance', 'assurances', 'cga', 'ctaf', 'jort', 'lcb-ft', 'aml',
-        'blanchiment', 'inpdp', 'conformité réglementaire', 'gafi', 'fatf', 'sanction'
-    ].some(kw => text.includes(kw));
+    return foreignNoise.some(kw => text.includes(kw));
+}
 
-    return !hasExplicitCompliance && noiseKeywords.some(nk => text.includes(nk));
+function isIrrelevantNoise(title: string, description: string = ''): boolean {
+    if (isForeignOrOffTopic(title, description)) {
+        return true;
+    }
+    // Si c'est un article JORT sans aucun lien avec l'assurance ou la conformité/LCB-FT, l'exclure immédiatement
+    if (isJortText(title, description) && !isInsuranceComplianceText(title, description)) {
+        return true;
+    }
+    return false;
 }
 
 const ComplianceNewsOutputSchema = z.array(
@@ -208,23 +237,40 @@ const fetchFromMarketAux = async (): Promise<NewsItem[]> => {
     }
 };
 
-// Fetcher for Google News RSS (Tunisie Conformité, Assurances CGA, CTAF, JORT, LCB-FT)
+// Fetcher for Google News RSS (Tunisie Conformité, Assurances CGA, CTAF, LCB-FT, INPDP)
 const fetchFromGoogleNewsRSS = async (): Promise<NewsItem[]> => {
     try {
         const parser = createRssParser();
-        const query = encodeURIComponent('("CGA" OR "CTAF" OR "JORT" OR "LCB-FT" OR "INPDP" OR "blanchiment" OR ("assurance" ("réglementation" OR "agrément" OR "circulaire" OR "décret" OR "loi")) OR "conformité réglementaire") Tunisie when:30d');
-        const url = `https://news.google.com/rss/search?q=${query}&hl=fr&gl=TN&ceid=TN:fr`;
+        const qAssurance = encodeURIComponent('("assurance" OR "assurances" OR "CGA") Tunisie (réglementation OR loi OR décret OR circulaire OR agrément OR conformité OR veille) when:45d');
+        const qCompliance = encodeURIComponent('("CTAF" OR "INPDP" OR "LCB-FT" OR "blanchiment") Tunisie when:30d');
 
-        const feed = await parser.parseURL(url);
-        if (!feed.items) return [];
+        const [feedAssurance, feedCompliance] = await Promise.allSettled([
+            parser.parseURL(`https://news.google.com/rss/search?q=${qAssurance}&hl=fr&gl=TN&ceid=TN:fr`),
+            parser.parseURL(`https://news.google.com/rss/search?q=${qCompliance}&hl=fr&gl=TN&ceid=TN:fr`),
+        ]);
 
-        const sortedItems = sortRssItemsByDateDesc(feed.items);
+        const rawItems: any[] = [];
+        if (feedAssurance.status === 'fulfilled' && feedAssurance.value.items) {
+            rawItems.push(...feedAssurance.value.items);
+        }
+        if (feedCompliance.status === 'fulfilled' && feedCompliance.value.items) {
+            rawItems.push(...feedCompliance.value.items);
+        }
+
+        const sortedItems = sortRssItemsByDateDesc(rawItems);
 
         return sortedItems
-            .filter((item: any) => item.title && item.link && !isIrrelevantNoise(item.title, item.contentSnippet || ''))
+            .filter((item: any) => {
+                if (!item.title || !item.link) return false;
+                const desc = item.contentSnippet || '';
+                if (isIrrelevantNoise(item.title, desc)) return false;
+                return isInsuranceComplianceText(item.title, desc);
+            })
             .slice(0, 20)
             .map((item: any): NewsItem => {
                 const itemDate = extractItemDate(item);
+                const fullText = `${item.title} ${item.contentSnippet || ''}`.toLowerCase();
+                const isTn = /tunisie|tunisien|tunisienne|tunis|cga|ctaf|jort|bct|inpdp|cmf|juridoc/i.test(fullText);
                 return {
                     id: item.guid || item.link,
                     title: item.title,
@@ -233,8 +279,8 @@ const fetchFromGoogleNewsRSS = async (): Promise<NewsItem[]> => {
                     description: item.contentSnippet || 'Actualité réglementaire tunisienne.',
                     url: item.link,
                     imageUrl: undefined,
-                    isHighPriority: true,
-                    country: 'TN',
+                    isHighPriority: isTn,
+                    country: isTn ? 'TN' : 'INTL',
                 };
             });
 
@@ -412,12 +458,12 @@ const fetchFromJuridocTN = async (): Promise<NewsItem[]> => {
         const parser = createRssParser();
         const results: NewsItem[] = [];
 
-        // Query 1: Publications directly mentioning juridoc.tn
-        const query1 = encodeURIComponent('(site:juridoc.tn OR "juridoc.tn") when:60d');
+        // Query 1: Publications sur juridoc.tn liées aux assurances / conformité
+        const query1 = encodeURIComponent('(site:juridoc.tn OR "juridoc.tn") (assurance OR conformité OR décret OR circulaire OR blanchiment OR CTAF OR CGA) when:90d');
         const url1 = `https://news.google.com/rss/search?q=${query1}&hl=fr&gl=TN&ceid=TN:fr`;
 
-        // Query 2: Tunisian regulatory compliance publications (JORT, CGA, CTAF, INPDP, assurances)
-        const query2 = encodeURIComponent('("JORT" OR "CGA" OR "CTAF" OR "INPDP" OR "conformité réglementaire") Tunisie when:45d');
+        // Query 2: Textes JORT liés spécifiquement à la conformité des assurances & veille conformité
+        const query2 = encodeURIComponent('"JORT" Tunisie (assurance OR assurances OR CGA OR CTAF OR blanchiment OR "LCB-FT" OR "code des assurances" OR "conformité réglementaire" OR INPDP) when:60d');
         const url2 = `https://news.google.com/rss/search?q=${query2}&hl=fr&gl=TN&ceid=TN:fr`;
 
         const [feed1, feed2] = await Promise.allSettled([
@@ -427,7 +473,12 @@ const fetchFromJuridocTN = async (): Promise<NewsItem[]> => {
 
         const processItems = (items: any[]): NewsItem[] => {
             return sortRssItemsByDateDesc(items)
-                .filter((item: any) => item.title && item.link && !isIrrelevantNoise(item.title, item.contentSnippet || ''))
+                .filter((item: any) => {
+                    if (!item.title || !item.link) return false;
+                    const desc = item.contentSnippet || '';
+                    if (isIrrelevantNoise(item.title, desc)) return false;
+                    return isInsuranceComplianceText(item.title, desc);
+                })
                 .slice(0, 15)
                 .map((item: any): NewsItem => {
                     const itemDate = extractItemDate(item);
@@ -438,6 +489,9 @@ const fetchFromJuridocTN = async (): Promise<NewsItem[]> => {
                     else if (item.link.includes('cga.gov.tn')) source = 'CGA';
                     else if (item.link.includes('ctaf.gov.tn')) source = 'CTAF';
 
+                    const fullText = `${item.title} ${item.contentSnippet || ''}`.toLowerCase();
+                    const isTn = /tunisie|tunisien|tunisienne|tunis|cga|ctaf|jort|bct|inpdp|cmf|juridoc/i.test(fullText);
+
                     return {
                         id: item.guid || item.link,
                         title: item.title,
@@ -446,8 +500,8 @@ const fetchFromJuridocTN = async (): Promise<NewsItem[]> => {
                         description: item.contentSnippet || 'Information réglementaire tunisienne.',
                         url: item.link,
                         imageUrl: undefined,
-                        isHighPriority: true,
-                        country: 'TN',
+                        isHighPriority: isTn,
+                        country: isTn ? 'TN' : 'INTL',
                     };
                 });
         };
@@ -475,7 +529,7 @@ const fetchFromArabicNews = async (): Promise<NewsItem[]> => {
         const keywords = [
             '"الهيئة العامة للتأمين"', // CGA
             '"لجنة التحاليل المالية"', // CTAF
-            '"الرائد الرسمي" تونس', // JORT
+            '("الرائد الرسمي" ("تأمين" OR "التأمين" OR "غسل الأموال" OR "الهيئة العامة للتأمين" OR "الامتثال" OR "معطيات شخصية"))', // JORT Assurance & Conformité
             '"هيئة حماية المعطيات الشخصية"', // INPDP
             '"مكافحة غسل الأموال" تونس', // AML
             '"شركات التأمين" تونس', // Insurance companies Tunisia
@@ -629,13 +683,16 @@ async function translateNewsItem(item: NewsItem): Promise<NewsItem> {
     };
 }
 
-// Détection automatique des textes officiels et alertes flash (JORT, CGA, BCT, CTAF)
+// Détection automatique des textes officiels et alertes flash (JORT Assurances/Conformité, CGA, BCT, CTAF)
 function detectRegulatoryFlash(title: string, description: string, source: string): { isFlash: boolean; flashType?: 'JORT' | 'CGA' | 'BCT' | 'CTAF' } {
     const text = (title + " " + (description || '')).toLowerCase();
     const isOfficialText = text.includes('décret') || text.includes('decret') || text.includes('circulaire') || text.includes('arrêté') || text.includes('arrete') || text.includes('loi n°') || text.includes('loi organique') || text.includes('décision') || text.includes('décision générale') || text.includes('منشور') || text.includes('مرسوم') || text.includes('قرار');
 
-    if (source === 'JORT' || text.includes('jort') || text.includes('الرائد الرسمي')) {
-        return { isFlash: true, flashType: 'JORT' };
+    if (isJortText(title, description, source)) {
+        if (isInsuranceComplianceText(title, description)) {
+            return { isFlash: true, flashType: 'JORT' };
+        }
+        return { isFlash: false };
     }
     if (source === 'CGA' || text.includes('cga') || text.includes('comité général des assurances') || text.includes('الهيئة العامة للتأمين')) {
         if (isOfficialText || text.includes('assurance') || text.includes('réforme') || text.includes('lcb-ft') || text.includes('règlement')) {
@@ -752,9 +809,15 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
         };
     });
 
-    // RÈGLE : Dès qu'un texte concerne seulement les banques, NE PAS L'AFFICHER.
-    // Mais si ça concerne la BCT pour les assurances (ou les assurances en général), l'afficher !
-    const displayableNews = scoredNews.filter(item => !isPureBankingOnly(item));
+    // RÈGLE 1 : Dès qu'un texte concerne seulement les banques, NE PAS L'AFFICHER.
+    // RÈGLE 2 : Exclure tout texte JORT sans lien avec la conformité / veille réglementaire des assurances.
+    const displayableNews = scoredNews.filter(item => {
+        if (isPureBankingOnly(item)) return false;
+        if (isJortText(item.title, item.description || '', item.source) && !isInsuranceComplianceText(item.title, item.description || '')) {
+            return false;
+        }
+        return true;
+    });
 
     // Séparer Tunisie et International pour garantir la fraîcheur ET la présence des deux volets
     const sortChronoWithRecentFlash = (a: NewsItem, b: NewsItem) => {

@@ -2804,8 +2804,8 @@ export default function DashboardPage() {
 
           {/* Modal Flux Complet d'Intelligence Réglementaire */}
           <Dialog open={isNewsModalOpen} onOpenChange={setIsNewsModalOpen}>
-            <DialogContent className="max-w-4xl max-h-[88vh] bg-white dark:bg-slate-900 rounded-[2rem] p-6 shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col">
-              <DialogHeader className="pb-4 border-b border-slate-100 dark:border-slate-800 space-y-3">
+            <DialogContent className="max-w-4xl h-[88vh] max-h-[88vh] bg-white dark:bg-slate-900 rounded-[2rem] p-6 shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden">
+              <DialogHeader className="pb-4 border-b border-slate-100 dark:border-slate-800 space-y-3 shrink-0">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-center gap-3">
                     <div className="p-2.5 bg-primary/10 rounded-2xl text-primary">
@@ -2945,7 +2945,7 @@ export default function DashboardPage() {
               </DialogHeader>
 
               {/* Liste scrollable */}
-              <ScrollArea className="flex-1 pr-3 -mr-3 my-2 max-h-[60vh]">
+              <div className="flex-1 min-h-0 overflow-y-auto pr-2 my-2">
                 <div className="space-y-3 py-2">
                   {modalNewsList.map((item) => {
                     const isInsurance = isInsuranceItem(item);
@@ -3062,7 +3062,7 @@ export default function DashboardPage() {
                     </div>
                   )}
                 </div>
-              </ScrollArea>
+              </div>
             </DialogContent>
           </Dialog>
 
