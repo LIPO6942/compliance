@@ -4,7 +4,7 @@ import * as React from "react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import Link from "next/link";
-import { ArrowRight, Bell, FileText, ShieldAlert, Users, Target, Lightbulb, Activity, HelpCircle, Map as LucideMapIcon, Newspaper, RefreshCw, History, PlusCircle, Workflow, TrendingUp, TrendingDown, ShieldCheck, BrainCircuit, CheckCircle2, AlertCircle, X, Zap, ChevronDown, Award, ClipboardEdit, PenLine, Languages, Globe, ExternalLink, Search as SearchIcon } from "lucide-react";
+import { ArrowRight, Bell, BookmarkPlus, FileText, ShieldAlert, Users, Target, Lightbulb, Activity, HelpCircle, Map as LucideMapIcon, Newspaper, RefreshCw, History, PlusCircle, Workflow, TrendingUp, TrendingDown, ShieldCheck, BrainCircuit, CheckCircle2, AlertCircle, X, Zap, ChevronDown, Award, ClipboardEdit, PenLine, Languages, Globe, ExternalLink, Search as SearchIcon } from "lucide-react";
 import { BarChart, Bar, XAxis, YAxis, Tooltip as RechartsTooltip, ResponsiveContainer, PieChart, Pie, Cell, LineChart, Line, CartesianGrid, Legend } from 'recharts';
 import { db, isFirebaseConfigured } from "@/lib/firebase";
 import { getAgencyGeography } from "@/data/agencyGeography";
@@ -17,6 +17,7 @@ import type { RiskMappingItem, ActivityItem, ComplianceTask, ActionItem, NewsIte
 import { useRouter } from "next/navigation";
 import { Logo } from "@/components/icons/Logo";
 import { useNews } from "@/contexts/NewsContext";
+import { useRegulatoryWatch } from "@/contexts/RegulatoryWatchContext";
 import { Badge } from "@/components/ui/badge";
 import { format, parseISO, differenceInDays, isBefore, startOfDay } from "date-fns";
 import { fr } from "date-fns/locale";
@@ -66,6 +67,7 @@ export default function DashboardPage() {
     100: { label: 'Réalisé', short: '100%', color: 'text-emerald-600', bg: 'bg-emerald-50 dark:bg-emerald-900/30', border: 'border-emerald-200 dark:border-emerald-800' },
   };
   const { news, loading: newsLoading, diagnostics, refetchNews, dismissNewsItem } = useNews();
+  const { prepareDraftFromNews } = useRegulatoryWatch();
   const { events: timelineEvents, toggleValidation, prolongEvent, validateWithEvidence } = useTimeline();
   const { user } = useUser();
   const [isLoading, setIsLoading] = React.useState(true);
@@ -188,7 +190,7 @@ export default function DashboardPage() {
       await createAlertFromNewsItem(item);
       handleDismissFlash(item.id);
       toast({
-        title: "🚨 Alerte GRC créée avec succès",
+        title: "🚨 Alerte Conformité créée avec succès",
         description: `Le texte officiel "${item.title.substring(0, 50)}..." a été intégré au Centre d'Alertes.`,
       });
     } catch (err) {
@@ -198,6 +200,27 @@ export default function DashboardPage() {
         variant: "destructive"
       });
     }
+  };
+
+  const handleAddToRegulatoryWatch = (item: NewsItem) => {
+    prepareDraftFromNews(item);
+    setIsNewsModalOpen(false);
+    router.push('/non-conformite?tab=registre-veille');
+  };
+
+  const handleAnalyzeInRegulatoryWatch = (item: NewsItem) => {
+    try {
+      const payload = {
+        title: item.title,
+        description: item.description || '',
+        source: item.source,
+        date: item.date,
+        url: item.openAccessUrl || item.url || '',
+      };
+      sessionStorage.setItem('pending_regulatory_analysis_item', JSON.stringify(payload));
+    } catch { }
+    setIsNewsModalOpen(false);
+    router.push('/regulatory-watch');
   };
 
   const handleRefreshNews = async () => {
@@ -1321,7 +1344,7 @@ export default function DashboardPage() {
 
     return {
       compositeScore,
-      statusLabel: compositeScore >= 85 ? 'SANTÉ GRC OPTIMALE' : compositeScore >= 70 ? 'CONFORMITÉ SATISFAISANTE' : 'ATTENTION REQUISE',
+      statusLabel: compositeScore >= 85 ? 'SANTÉ CONFORMITÉ OPTIMALE' : compositeScore >= 70 ? 'CONFORMITÉ SATISFAISANTE' : 'ATTENTION REQUISE',
       statusBadgeClass: compositeScore >= 85
         ? 'border-emerald-500/40 text-emerald-300 bg-emerald-500/15 ring-1 ring-emerald-500/20'
         : compositeScore >= 70
@@ -1548,7 +1571,7 @@ export default function DashboardPage() {
             </h1>
             <div className="flex items-center gap-4 mt-1">
               <p className="text-slate-500 text-xs flex items-center gap-2 font-medium">
-                <Activity className="h-3.5 w-3.5 text-primary" /> Analyse GRC • <span className="font-bold text-slate-700 dark:text-slate-300">{format(new Date(), 'dd MMMM yyyy', { locale: fr })}</span>
+                <Activity className="h-3.5 w-3.5 text-primary" /> Analyse Conformité • <span className="font-bold text-slate-700 dark:text-slate-300">{format(new Date(), 'dd MMMM yyyy', { locale: fr })}</span>
               </p>
               <div className="h-4 w-[1px] bg-slate-200 dark:bg-slate-800" />
               <div className="flex items-center gap-1.5">
@@ -1617,25 +1640,43 @@ export default function DashboardPage() {
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 flex-shrink-0 self-end lg:self-center">
-                {activeFlash.url && (
+              <div className="flex items-center gap-2 flex-wrap flex-shrink-0 self-end lg:self-center">
+                {(activeFlash.openAccessUrl || activeFlash.url) && (
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => window.open(activeFlash.url, '_blank')}
+                    onClick={() => window.open(activeFlash.openAccessUrl || activeFlash.url, '_blank')}
                     className="h-8 text-xs font-bold text-rose-200 hover:text-white hover:bg-rose-500/20 rounded-xl gap-1.5"
                   >
                     <ExternalLink className="h-3.5 w-3.5" />
-                    Consulter
+                    {activeFlash.openAccessUrl ? 'Accès libre' : 'Consulter'}
                   </Button>
                 )}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => handleAddToRegulatoryWatch(activeFlash)}
+                  className="h-8 text-xs font-bold text-emerald-200 hover:text-white hover:bg-emerald-500/20 rounded-xl gap-1.5"
+                >
+                  <PlusCircle className="h-3.5 w-3.5" />
+                  + Registre Veille
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => handleAnalyzeInRegulatoryWatch(activeFlash)}
+                  className="h-8 text-xs font-bold text-indigo-200 hover:text-white hover:bg-indigo-500/20 rounded-xl gap-1.5"
+                >
+                  <BrainCircuit className="h-3.5 w-3.5" />
+                  Analyser (IA)
+                </Button>
                 <Button
                   size="sm"
                   onClick={() => handleConvertFlashToAlert(activeFlash)}
                   className="h-8 text-xs font-bold bg-rose-500 hover:bg-rose-600 text-white rounded-xl shadow-lg shadow-rose-500/30 gap-1.5 active:scale-95 transition-all"
                 >
                   <Zap className="h-3.5 w-3.5" />
-                  Convertir en Alerte GRC
+                  Créer Alerte
                 </Button>
                 <button
                   onClick={() => handleDismissFlash(activeFlash.id)}
@@ -1739,7 +1780,7 @@ export default function DashboardPage() {
 
           {/* Left Column: Health Gauge */}
           <div className="lg:col-span-1 space-y-6">
-            {/* 🛡️ Indice de Santé GRC 360° (Multi-Piliers Composite) */}
+            {/* 🛡️ Indice de Santé Conformité 360° (Multi-Piliers Composite) */}
             <Card
               className="border-none shadow-2xl bg-gradient-to-br from-slate-900 via-slate-900 to-indigo-950/90 text-white overflow-hidden relative flex flex-col justify-between transition-all group"
             >
@@ -1752,7 +1793,7 @@ export default function DashboardPage() {
                   <div className="flex items-center gap-1.5 mb-1">
                     <ShieldCheck className="h-3.5 w-3.5 text-indigo-400" />
                     <span className="text-[10px] uppercase tracking-[0.2em] font-black text-slate-400">
-                      Santé GRC Globale
+                      Santé Conformité Globale
                     </span>
                   </div>
                   <Badge variant="outline" className={cn("text-[9px] font-black tracking-wider px-2 py-0.5", grcCompositePillars.statusBadgeClass)}>
@@ -1893,7 +1934,7 @@ export default function DashboardPage() {
               </CardContent>
             </Card>
 
-            {/* ── Dialog Explicatif de la Méthodologie GRC 360° ───────────────── */}
+            {/* ── Dialog Explicatif de la Méthodologie Conformité 360° ───────────────── */}
             <Dialog open={showGrcExplainer} onOpenChange={setShowGrcExplainer}>
               <DialogContent className="max-w-2xl bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800">
                 <div className="space-y-4">
@@ -1903,7 +1944,7 @@ export default function DashboardPage() {
                     </div>
                     <div>
                       <h3 className="text-base font-black text-slate-900 dark:text-white">
-                        Méthodologie de Calcul de l'Indice GRC 360°
+                        Méthodologie de Calcul de l'Indice de Conformité 360°
                       </h3>
                       <p className="text-xs text-slate-500">
                         Transparence des données réelles et formules mathématiques appliquées
@@ -2407,7 +2448,7 @@ export default function DashboardPage() {
                 >
                   <CardHeader className="flex flex-row items-center justify-between border-b pb-4">
                     <div className="space-y-1">
-                      <CardTitle className="text-lg font-black font-headline tracking-tight">Répartition GRC Documentaire</CardTitle>
+                      <CardTitle className="text-lg font-black font-headline tracking-tight">Répartition Documentaire</CardTitle>
                       <p className="text-xs text-muted-foreground italic font-medium">Analyse du volume de preuves par état de validation</p>
                     </div>
                     <div className="flex flex-col items-end">
@@ -2479,7 +2520,7 @@ export default function DashboardPage() {
               </TooltipTrigger>
               <TooltipContent side="bottom">
                 <p className="font-bold mb-1">Moteur Documentaire</p>
-                <p className="text-xs">Visualisation de la validité de vos documents de preuve GRC.</p>
+                <p className="text-xs">Visualisation de la validité de vos documents de preuve de conformité.</p>
               </TooltipContent>
             </Tooltip>
           </div>
@@ -2563,256 +2604,280 @@ export default function DashboardPage() {
               className="shadow-2xl overflow-hidden border-none bg-white dark:bg-slate-900 cursor-pointer hover:shadow-primary/20 transition-all group/card relative"
               onClick={() => setIsNewsModalOpen(true)}
             >
-                  <div className="absolute top-0 left-0 w-1 h-full bg-primary" />
-                  <CardHeader className="pb-3 pt-6 px-6 border-b border-slate-50 dark:border-slate-800">
-                    <div className="flex justify-between items-center">
-                      <div className="flex items-center gap-2">
-                        <div className="p-2 bg-primary/10 rounded-lg">
-                          <Newspaper className="h-4 w-4 text-primary" />
-                        </div>
-                        <CardTitle className="text-[11px] font-black uppercase tracking-[0.1em] text-slate-800 dark:text-slate-200 flex items-center gap-2">
-                          Intelligence Flux
-                          {diagnostics?.fetchedAt && (
-                            <span
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[8px] font-extrabold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 tracking-normal normal-case"
-                              title={`Dernière synchronisation en direct : ${format(parseISO(diagnostics.fetchedAt), 'dd MMM yyyy à HH:mm', { locale: fr })} (${diagnostics.sources.filter(s => s.status === 'ok').length} sources actives)`}
-                            >
-                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                              LIVE {format(parseISO(diagnostics.fetchedAt), 'HH:mm')}
-                            </span>
-                          )}
-                        </CardTitle>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className={cn(
-                            "h-7 px-2 text-[9px] font-black uppercase gap-1.5 transition-all active:scale-95",
-                            newsSummary && isBriefingExpanded ? "bg-primary/20 text-primary border border-primary/20" : "hover:bg-primary/10 text-primary/70 hover:text-primary"
-                          )}
-                          onClick={(e) => { e.stopPropagation(); handleSummarizeNews(); }}
-                          disabled={isSummarizing || displayableNews.length === 0}
-                        >
-                          <Sparkles className={cn("h-3 w-3", isSummarizing && "animate-pulse")} />
-                          {isSummarizing ? "Analyse..." : newsSummary ? (isBriefingExpanded ? "Masquer Briefing" : "Voir Briefing") : "Briefing IA"}
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-8 w-8 hover:bg-primary/10 text-primary transition-all active:scale-95"
-                          onClick={(e) => { e.stopPropagation(); handleRefreshNews(); }}
-                          title="Actualiser le flux en direct"
-                        >
-                          <RefreshCw className={`h-4 w-4 ${newsLoading ? 'animate-spin' : 'group-hover/card:rotate-180 transition-transform duration-500'}`} />
-                        </Button>
-                      </div>
+              <div className="absolute top-0 left-0 w-1 h-full bg-primary" />
+              <CardHeader className="pb-3 pt-6 px-6 border-b border-slate-50 dark:border-slate-800">
+                <div className="flex justify-between items-center">
+                  <div className="flex items-center gap-2">
+                    <div className="p-2 bg-primary/10 rounded-lg">
+                      <Newspaper className="h-4 w-4 text-primary" />
                     </div>
+                    <CardTitle className="text-[11px] font-black uppercase tracking-[0.1em] text-slate-800 dark:text-slate-200 flex items-center gap-2">
+                      Intelligence Flux
+                      {diagnostics?.fetchedAt && (
+                        <span
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[8px] font-extrabold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 tracking-normal normal-case"
+                          title={`Dernière synchronisation en direct : ${format(parseISO(diagnostics.fetchedAt), 'dd MMM yyyy à HH:mm', { locale: fr })} (${diagnostics.sources.filter(s => s.status === 'ok').length} sources actives)`}
+                        >
+                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                          LIVE {format(parseISO(diagnostics.fetchedAt), 'HH:mm')}
+                        </span>
+                      )}
+                    </CardTitle>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className={cn(
+                        "h-7 px-2 text-[9px] font-black uppercase gap-1.5 transition-all active:scale-95",
+                        newsSummary && isBriefingExpanded ? "bg-primary/20 text-primary border border-primary/20" : "hover:bg-primary/10 text-primary/70 hover:text-primary"
+                      )}
+                      onClick={(e) => { e.stopPropagation(); handleSummarizeNews(); }}
+                      disabled={isSummarizing || displayableNews.length === 0}
+                    >
+                      <Sparkles className={cn("h-3 w-3", isSummarizing && "animate-pulse")} />
+                      {isSummarizing ? "Analyse..." : newsSummary ? (isBriefingExpanded ? "Masquer Briefing" : "Voir Briefing") : "Briefing IA"}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-8 w-8 hover:bg-primary/10 text-primary transition-all active:scale-95"
+                      onClick={(e) => { e.stopPropagation(); handleRefreshNews(); }}
+                      title="Actualiser le flux en direct"
+                    >
+                      <RefreshCw className={`h-4 w-4 ${newsLoading ? 'animate-spin' : 'group-hover/card:rotate-180 transition-transform duration-500'}`} />
+                    </Button>
+                  </div>
+                </div>
 
-                    {/* Filter Pills & Language Toggle */}
-                    <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-1.5">
-                      <div className="flex items-center gap-1">
-                        <button
-                          onClick={(e) => { e.stopPropagation(); setNewsFilter('tunisia'); }}
-                          className={cn(
-                            "px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider transition-all flex items-center gap-1",
-                            newsFilter === 'tunisia'
-                              ? "bg-rose-500 text-white shadow-sm shadow-rose-500/30"
-                              : "bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-rose-600 dark:hover:text-rose-400"
-                          )}
-                        >
-                          🇹🇳 Tunisie ({tunisiaNewsCount})
-                        </button>
-                        <button
-                          onClick={(e) => { e.stopPropagation(); setNewsFilter('all'); }}
-                          className={cn(
-                            "px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider transition-all",
-                            newsFilter === 'all'
-                              ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm"
-                              : "bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-white"
-                          )}
-                        >
-                          Tous ({displayableNews.length})
-                        </button>
-                        <button
-                          onClick={(e) => { e.stopPropagation(); setNewsFilter('intl'); }}
-                          className={cn(
-                            "px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider transition-all flex items-center gap-1",
-                            newsFilter === 'intl'
-                              ? "bg-indigo-600 text-white shadow-sm shadow-indigo-600/30"
-                              : "bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400"
-                          )}
-                        >
-                          🌍 Intl ({intlNewsCount})
-                        </button>
+                {/* Filter Pills & Language Toggle */}
+                <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={(e) => { e.stopPropagation(); setNewsFilter('tunisia'); }}
+                      className={cn(
+                        "px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider transition-all flex items-center gap-1",
+                        newsFilter === 'tunisia'
+                          ? "bg-rose-500 text-white shadow-sm shadow-rose-500/30"
+                          : "bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-rose-600 dark:hover:text-rose-400"
+                      )}
+                    >
+                      🇹🇳 Tunisie ({tunisiaNewsCount})
+                    </button>
+                    <button
+                      onClick={(e) => { e.stopPropagation(); setNewsFilter('all'); }}
+                      className={cn(
+                        "px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider transition-all",
+                        newsFilter === 'all'
+                          ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm"
+                          : "bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                      )}
+                    >
+                      Tous ({displayableNews.length})
+                    </button>
+                    <button
+                      onClick={(e) => { e.stopPropagation(); setNewsFilter('intl'); }}
+                      className={cn(
+                        "px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider transition-all flex items-center gap-1",
+                        newsFilter === 'intl'
+                          ? "bg-indigo-600 text-white shadow-sm shadow-indigo-600/30"
+                          : "bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400"
+                      )}
+                    >
+                      🌍 Intl ({intlNewsCount})
+                    </button>
+                  </div>
+
+                  <button
+                    onClick={(e) => { e.stopPropagation(); setShowOriginalTitle(prev => !prev); }}
+                    className={cn(
+                      "px-2 py-0.5 rounded-md text-[9px] font-bold flex items-center gap-1 transition-all border",
+                      showOriginalTitle
+                        ? "bg-amber-50 text-amber-700 border-amber-300 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-700"
+                        : "bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800"
+                    )}
+                    title="Basculer entre la traduction française et les titres d'origine"
+                  >
+                    <Languages className="h-3 w-3" />
+                    {showOriginalTitle ? "VO" : "FR"}
+                  </button>
+                </div>
+              </CardHeader>
+              <CardContent className="p-0">
+                {newsSummary && isBriefingExpanded && (
+                  <div className="px-6 py-4 bg-primary/5 border-b border-primary/10 animate-in fade-in slide-in-from-top-2 duration-500 relative">
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <div className="flex items-center gap-2">
+                        <BrainCircuit className="h-3 w-3 text-primary" />
+                        <span className="text-[10px] font-black uppercase tracking-wider text-primary">Briefing Stratégique IA</span>
                       </div>
-
                       <button
-                        onClick={(e) => { e.stopPropagation(); setShowOriginalTitle(prev => !prev); }}
-                        className={cn(
-                          "px-2 py-0.5 rounded-md text-[9px] font-bold flex items-center gap-1 transition-all border",
-                          showOriginalTitle
-                            ? "bg-amber-50 text-amber-700 border-amber-300 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-700"
-                            : "bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800"
-                        )}
-                        title="Basculer entre la traduction française et les titres d'origine"
+                        onClick={(e) => { e.stopPropagation(); setIsBriefingExpanded(false); }}
+                        className="text-slate-400 hover:text-primary transition-colors p-1"
                       >
-                        <Languages className="h-3 w-3" />
-                        {showOriginalTitle ? "VO" : "FR"}
+                        <X className="h-3 w-3" />
                       </button>
                     </div>
-                  </CardHeader>
-                  <CardContent className="p-0">
-                    {newsSummary && isBriefingExpanded && (
-                      <div className="px-6 py-4 bg-primary/5 border-b border-primary/10 animate-in fade-in slide-in-from-top-2 duration-500 relative">
-                        <div className="flex items-center justify-between gap-2 mb-2">
-                          <div className="flex items-center gap-2">
-                            <BrainCircuit className="h-3 w-3 text-primary" />
-                            <span className="text-[10px] font-black uppercase tracking-wider text-primary">Briefing Stratégique IA</span>
-                          </div>
-                          <button
-                            onClick={(e) => { e.stopPropagation(); setIsBriefingExpanded(false); }}
-                            className="text-slate-400 hover:text-primary transition-colors p-1"
-                          >
-                            <X className="h-3 w-3" />
-                          </button>
-                        </div>
-                        <div className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-400 whitespace-pre-line font-medium italic">
-                          {newsSummary}
-                        </div>
-                      </div>
-                    )}
-                    <div className="divide-y divide-slate-50 dark:divide-slate-800">
-                      {filteredNews.slice(0, 4).map((item) => {
-                        const isInsurance = isInsuranceItem(item);
-                        return (
-                          <div
-                            key={item.id}
-                            className="group/item relative p-4 hover:bg-slate-50/80 dark:hover:bg-slate-800/50 transition-all flex flex-col gap-2"
-                            onClick={(e) => { e.stopPropagation(); if (item.url) window.open(item.url, '_blank'); }}
-                          >
-                            <div className="flex justify-between items-center">
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <Badge className={cn(
-                                  "text-[9px] font-black uppercase px-2 py-0.5 border-none",
-                                  item.source === 'FATF' ? "bg-amber-500/10 text-amber-600" :
-                                    item.source === 'KPMG' ? "bg-blue-500/10 text-blue-600" :
-                                      item.source === 'Juridoc.tn' ? "bg-teal-500/10 text-teal-600" :
-                                        item.source === 'CGA' ? "bg-emerald-500/10 text-emerald-600" :
-                                          item.source === 'BCT' ? "bg-sky-500/10 text-sky-600" :
-                                            item.source === 'JORT' ? "bg-indigo-500/10 text-indigo-600" :
-                                              "bg-primary/10 text-primary"
-                                )}>
-                                  {item.source}
-                                </Badge>
-                                {item.isFlash ? (
-                                  <Badge className="text-[9px] font-black uppercase px-2 py-0.5 bg-rose-600 text-white border-none shadow-sm shadow-rose-600/30 animate-pulse">
-                                    ⚡ FLASH {item.flashType || 'JORT/CGA'}
-                                  </Badge>
-                                ) : (item.isHighPriority || item.country === 'TN') ? (
-                                  <Badge className="text-[9px] font-black uppercase px-2 py-0.5 bg-rose-500/10 text-rose-600 border-none animate-pulse">
-                                    🇹🇳 Focus Tunisie
-                                  </Badge>
-                                ) : null}
-                                {isInsurance && (
-                                  <Badge
-                                    variant="outline"
-                                    className="text-[8px] font-bold px-1.5 py-0 border-emerald-300 text-emerald-700 bg-emerald-50/60 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800"
-                                    title="Texte réglementaire applicable au secteur des assurances"
-                                  >
-                                    🛡️ Assurance
-                                  </Badge>
-                                )}
-                                {item.isTranslated && (
-                                  <Badge
-                                    variant="outline"
-                                    className="text-[8px] font-bold px-1.5 py-0 border-blue-200 text-blue-600 bg-blue-50/50 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800"
-                                    title={
-                                      isInsurance
-                                        ? (item.originalTitle ? `Texte Assurance - Titre original (${item.originalLanguage?.toUpperCase()}): ${item.originalTitle}` : "Texte Assurance traduit en français")
-                                        : undefined
-                                    }
-                                  >
-                                    🌐 Traduit ({item.originalLanguage?.toUpperCase() || 'EN'})
-                                  </Badge>
-                                )}
-                                {item.openAccessUrl && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      window.open(item.openAccessUrl, '_blank', 'noopener,noreferrer');
-                                    }}
-                                    className="text-[8px] font-bold px-1.5 py-0 rounded border border-emerald-300 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 transition-colors"
-                                    title={item.openAccessLabel || "Accéder gratuitement au texte intégral depuis une source officielle publique"}
-                                  >
-                                    🔓 Accès libre
-                                  </button>
-                                )}
-                                <span className="text-[9px] font-bold text-slate-400">
-                                  {format(parseISO(item.date), 'dd MMM', { locale: fr })}
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-1 opacity-0 group-hover/item:opacity-100 transition-all">
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  className="h-7 w-7 hover:bg-rose-50 hover:text-rose-600 rounded-full"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleConvertFlashToAlert(item);
-                                  }}
-                                  title="Convertir en Alerte GRC"
-                                >
-                                  <Zap className="h-3.5 w-3.5 text-rose-500" />
-                                </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  className="h-7 w-7 hover:bg-slate-100 hover:text-slate-600 rounded-full"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    dismissNewsItem(item.id);
-                                  }}
-                                  title="Masquer"
-                                >
-                                  <X className="h-3.5 w-3.5" />
-                                </Button>
-                              </div>
-                            </div>
-                            <p
-                              className="text-[12.5px] font-bold leading-snug line-clamp-2 text-slate-700 dark:text-slate-300 group-hover/item:text-primary transition-colors"
-                              title={
-                                isInsurance
-                                  ? (item.isTranslated && !showOriginalTitle && item.originalTitle
-                                      ? `Texte Assurance - Titre original (${item.originalLanguage?.toUpperCase() || 'VO'}): ${item.originalTitle}`
-                                      : "Texte réglementaire - Secteur Assurances")
-                                  : undefined
-                              }
-                            >
-                              {showOriginalTitle && item.originalTitle ? item.originalTitle : item.title}
-                            </p>
-                          </div>
-                        );
-                      })}
+                    <div className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-400 whitespace-pre-line font-medium italic">
+                      {newsSummary}
                     </div>
-                    {filteredNews.length === 0 && (
-                      <div className="p-8 text-center space-y-2">
-                        <Activity className="h-8 w-8 text-slate-200 mx-auto" />
-                        <p className="text-xs font-bold text-slate-400 uppercase italic">
-                          {newsLoading ? "Actualisation en cours..." : "Aucune actualité trouvée"}
+                  </div>
+                )}
+                <div className="divide-y divide-slate-50 dark:divide-slate-800">
+                  {filteredNews.slice(0, 4).map((item) => {
+                    const isInsurance = isInsuranceItem(item);
+                    return (
+                      <div
+                        key={item.id}
+                        className="group/item relative p-4 hover:bg-slate-50/80 dark:hover:bg-slate-800/50 transition-all flex flex-col gap-2"
+                        onClick={(e) => { e.stopPropagation(); if (item.url) window.open(item.url, '_blank'); }}
+                      >
+                        <div className="flex justify-between items-center">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <Badge className={cn(
+                              "text-[9px] font-black uppercase px-2 py-0.5 border-none",
+                              item.source === 'FATF' ? "bg-amber-500/10 text-amber-600" :
+                                item.source === 'KPMG' ? "bg-blue-500/10 text-blue-600" :
+                                  item.source === 'Juridoc.tn' ? "bg-teal-500/10 text-teal-600" :
+                                    item.source === 'CGA' ? "bg-emerald-500/10 text-emerald-600" :
+                                      item.source === 'BCT' ? "bg-sky-500/10 text-sky-600" :
+                                        item.source === 'JORT' ? "bg-indigo-500/10 text-indigo-600" :
+                                          "bg-primary/10 text-primary"
+                            )}>
+                              {item.source}
+                            </Badge>
+                            {item.isFlash ? (
+                              <Badge className="text-[9px] font-black uppercase px-2 py-0.5 bg-rose-600 text-white border-none shadow-sm shadow-rose-600/30 animate-pulse">
+                                ⚡ FLASH {item.flashType || 'JORT/CGA'}
+                              </Badge>
+                            ) : (item.isHighPriority || item.country === 'TN') ? (
+                              <Badge className="text-[9px] font-black uppercase px-2 py-0.5 bg-rose-500/10 text-rose-600 border-none animate-pulse">
+                                🇹🇳 Focus Tunisie
+                              </Badge>
+                            ) : null}
+                            {isInsurance && (
+                              <Badge
+                                variant="outline"
+                                className="text-[8px] font-bold px-1.5 py-0 border-emerald-300 text-emerald-700 bg-emerald-50/60 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800"
+                                title="Texte réglementaire applicable au secteur des assurances"
+                              >
+                                🛡️ Assurance
+                              </Badge>
+                            )}
+                            {item.isTranslated && (
+                              <Badge
+                                variant="outline"
+                                className="text-[8px] font-bold px-1.5 py-0 border-blue-200 text-blue-600 bg-blue-50/50 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800"
+                                title={
+                                  isInsurance
+                                    ? (item.originalTitle ? `Texte Assurance - Titre original (${item.originalLanguage?.toUpperCase()}): ${item.originalTitle}` : "Texte Assurance traduit en français")
+                                    : undefined
+                                }
+                              >
+                                🌐 Traduit ({item.originalLanguage?.toUpperCase() || 'EN'})
+                              </Badge>
+                            )}
+                            {item.openAccessUrl && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  window.open(item.openAccessUrl, '_blank', 'noopener,noreferrer');
+                                }}
+                                className="text-[8px] font-bold px-1.5 py-0 rounded border border-emerald-300 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 transition-colors"
+                                title={item.openAccessLabel || "Accéder gratuitement au texte intégral depuis une source officielle publique"}
+                              >
+                                🔓 Accès libre
+                              </button>
+                            )}
+                            <span className="text-[9px] font-bold text-slate-400">
+                              {format(parseISO(item.date), 'dd MMM', { locale: fr })}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-0.5 opacity-0 group-hover/item:opacity-100 transition-all">
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7 hover:bg-amber-50 hover:text-amber-600 rounded-full"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleAddToRegulatoryWatch(item);
+                              }}
+                              title="Ajouter au Registre de Veille Réglementaire"
+                            >
+                              <BookmarkPlus className="h-3.5 w-3.5 text-amber-600" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7 hover:bg-indigo-50 hover:text-indigo-600 rounded-full"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleAnalyzeInRegulatoryWatch(item);
+                              }}
+                              title="Analyser avec Assistance Conformité IA"
+                            >
+                              <BrainCircuit className="h-3.5 w-3.5 text-indigo-600" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7 hover:bg-rose-50 hover:text-rose-600 rounded-full"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleConvertFlashToAlert(item);
+                              }}
+                              title="Convertir en Alerte Conformité"
+                            >
+                              <Zap className="h-3.5 w-3.5 text-rose-500" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7 hover:bg-slate-100 hover:text-slate-600 rounded-full"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                dismissNewsItem(item.id);
+                              }}
+                              title="Masquer"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        </div>
+                        <p
+                          className="text-[12.5px] font-bold leading-snug line-clamp-2 text-slate-700 dark:text-slate-300 group-hover/item:text-primary transition-colors"
+                          title={
+                            isInsurance
+                              ? (item.isTranslated && !showOriginalTitle && item.originalTitle
+                                ? `Texte Assurance - Titre original (${item.originalLanguage?.toUpperCase() || 'VO'}): ${item.originalTitle}`
+                                : "Texte réglementaire - Secteur Assurances")
+                              : undefined
+                          }
+                        >
+                          {showOriginalTitle && item.originalTitle ? item.originalTitle : item.title}
                         </p>
                       </div>
-                    )}
-                    <div
-                      onClick={(e) => { e.stopPropagation(); setIsNewsModalOpen(true); }}
-                      className="p-3.5 bg-slate-50/50 dark:bg-slate-900/50 border-t border-slate-100 dark:border-slate-800 flex items-center justify-center text-[10px] font-black uppercase tracking-widest text-slate-400 hover:text-primary transition-colors group/more"
-                    >
-                      Explorer le flux complet ({filteredNews.length})
-                      <ArrowRight className="ml-2 h-3.5 w-3.5 group-hover/more:translate-x-1 transition-transform" />
-                    </div>
-                  </CardContent>
-                </Card>
+                    );
+                  })}
+                </div>
+                {filteredNews.length === 0 && (
+                  <div className="p-8 text-center space-y-2">
+                    <Activity className="h-8 w-8 text-slate-200 mx-auto" />
+                    <p className="text-xs font-bold text-slate-400 uppercase italic">
+                      {newsLoading ? "Actualisation en cours..." : "Aucune actualité trouvée"}
+                    </p>
+                  </div>
+                )}
+                <div
+                  onClick={(e) => { e.stopPropagation(); setIsNewsModalOpen(true); }}
+                  className="p-3.5 bg-slate-50/50 dark:bg-slate-900/50 border-t border-slate-100 dark:border-slate-800 flex items-center justify-center text-[10px] font-black uppercase tracking-widest text-slate-400 hover:text-primary transition-colors group/more"
+                >
+                  Explorer le flux complet ({filteredNews.length})
+                  <ArrowRight className="ml-2 h-3.5 w-3.5 group-hover/more:translate-x-1 transition-transform" />
+                </div>
+              </CardContent>
+            </Card>
           </div>
 
           {/* Modal Flux Complet d'Intelligence Réglementaire */}
@@ -3029,12 +3094,32 @@ export default function DashboardPage() {
                             <Button
                               variant="ghost"
                               size="sm"
+                              onClick={() => handleAddToRegulatoryWatch(item)}
+                              className="h-7 px-2.5 text-xs font-bold text-amber-700 hover:text-amber-800 hover:bg-amber-50 dark:hover:bg-amber-950/30 rounded-xl gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity"
+                              title="Ajouter ce texte officiel au Registre de Veille Réglementaire"
+                            >
+                              <BookmarkPlus className="h-3 w-3 text-amber-600" />
+                              + Registre Veille
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => handleAnalyzeInRegulatoryWatch(item)}
+                              className="h-7 px-2.5 text-xs font-bold text-indigo-600 hover:text-indigo-700 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 rounded-xl gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity"
+                              title="Analyser ce texte avec l'Assistance Conformité IA"
+                            >
+                              <BrainCircuit className="h-3 w-3 text-indigo-600" />
+                              Analyser (IA)
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
                               onClick={() => handleConvertFlashToAlert(item)}
                               className="h-7 px-2.5 text-xs font-bold text-rose-600 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-xl gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity"
                               title="Créer une alerte formelle dans le Centre d'Alertes"
                             >
                               <Zap className="h-3 w-3" />
-                              Créer Alerte GRC
+                              Créer Alerte Conformité
                             </Button>
                             {item.url && (
                               <a
@@ -3057,8 +3142,8 @@ export default function DashboardPage() {
                           title={
                             isInsurance
                               ? (item.isTranslated && !showOriginalTitle && item.originalTitle
-                                  ? `Texte Assurance - Titre original (${item.originalLanguage?.toUpperCase() || 'VO'}): ${item.originalTitle}`
-                                  : "Texte réglementaire - Secteur Assurances")
+                                ? `Texte Assurance - Titre original (${item.originalLanguage?.toUpperCase() || 'VO'}): ${item.originalTitle}`
+                                : "Texte réglementaire - Secteur Assurances")
                               : undefined
                           }
                         >
@@ -3491,7 +3576,7 @@ export default function DashboardPage() {
 
         {/* Action shortcuts */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          <ModernActionCard icon={ShieldCheck} title="Alertes GRC" href="/alerts" color="bg-rose-500" />
+          <ModernActionCard icon={ShieldCheck} title="Alertes Conformité" href="/alerts" color="bg-rose-500" />
           <ModernActionCard icon={LucideMapIcon} title="Risques" href="/risk-mapping" color="bg-amber-500" />
           <ModernActionCard icon={FileText} title="Documents" href="/documents" color="bg-indigo-500" />
           <ModernActionCard icon={Users} title="Équipe" href="/team" color="bg-emerald-500" />

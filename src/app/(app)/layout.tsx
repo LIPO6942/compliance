@@ -15,6 +15,7 @@ import { NotificationProvider } from "@/contexts/NotificationContext";
 import { RequirementsProvider } from "@/contexts/RequirementsContext";
 import { MatrixConfigProvider } from "@/contexts/MatrixConfigContext";
 import { MemoProvider } from "@/contexts/MemoContext";
+import { RegulatoryWatchProvider } from "@/contexts/RegulatoryWatchContext";
 
 import { AuthGuard } from "@/components/auth/AuthGuard";
 
@@ -40,7 +41,9 @@ export default function ApplicationGroupLayout({
                               <RequirementsProvider>
                                 <MatrixConfigProvider>
                                   <MemoProvider>
-                                    <AppLayout>{children}</AppLayout>
+                                    <RegulatoryWatchProvider>
+                                      <AppLayout>{children}</AppLayout>
+                                    </RegulatoryWatchProvider>
                                   </MemoProvider>
                                 </MatrixConfigProvider>
                               </RequirementsProvider>

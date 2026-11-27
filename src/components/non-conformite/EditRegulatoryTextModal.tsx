@@ -20,13 +20,17 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { RegulatoryWatchItem, ComplianceState, ApplicabilityState, ActionStatus, REFERENCE_LISTS } from '@/types/regulatoryWatch';
-import { Save, PlusCircle, Edit3, X } from 'lucide-react';
+import { RegulatoryWatchItem, ComplianceState, ApplicabilityState, ActionStatus, REFERENCE_LISTS, CONTROL_REFERENCE_DOMAINS } from '@/types/regulatoryWatch';
+import { useDocuments } from '@/contexts/DocumentsContext';
+import { Save, PlusCircle, Edit3, FileText, ShieldCheck, Link2 } from 'lucide-react';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Badge } from '@/components/ui/badge';
 
 interface EditRegulatoryTextModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   item: RegulatoryWatchItem | null;
+  draftItem?: RegulatoryWatchItem | null;
   onSave: (savedItem: RegulatoryWatchItem) => void;
   nextId: number;
 }
@@ -35,9 +39,11 @@ export function EditRegulatoryTextModal({
   open,
   onOpenChange,
   item,
+  draftItem,
   onSave,
   nextId,
 }: EditRegulatoryTextModalProps) {
+  const { documents } = useDocuments();
   const [formData, setFormData] = useState<RegulatoryWatchItem>({
     id: nextId,
     domaine: '',
@@ -62,12 +68,26 @@ export function EditRegulatoryTextModal({
     echeance: '',
     statutAction: 'Non démarrée',
     source: '',
+    sourceUrl: '',
     observations: '',
+    linkedDocumentIds: [],
+    linkedControlRefs: [],
   });
 
   useEffect(() => {
     if (item) {
-      setFormData({ ...item });
+      setFormData({
+        ...item,
+        linkedDocumentIds: item.linkedDocumentIds || [],
+        linkedControlRefs: item.linkedControlRefs || [],
+      });
+    } else if (draftItem) {
+      setFormData({
+        ...draftItem,
+        id: nextId,
+        linkedDocumentIds: draftItem.linkedDocumentIds || [],
+        linkedControlRefs: draftItem.linkedControlRefs || [],
+      });
     } else {
       setFormData({
         id: nextId,
@@ -93,10 +113,29 @@ export function EditRegulatoryTextModal({
         echeance: '',
         statutAction: 'Non démarrée',
         source: 'CGA',
+        sourceUrl: '',
         observations: '',
+        linkedDocumentIds: [],
+        linkedControlRefs: [],
       });
     }
-  }, [item, nextId, open]);
+  }, [item, draftItem, nextId, open]);
+
+  const toggleLinkedDoc = (docId: string) => {
+    const current = formData.linkedDocumentIds || [];
+    const next = current.includes(docId)
+      ? current.filter((id) => id !== docId)
+      : [...current, docId];
+    setFormData({ ...formData, linkedDocumentIds: next });
+  };
+
+  const toggleLinkedControl = (ctrl: string) => {
+    const current = formData.linkedControlRefs || [];
+    const next = current.includes(ctrl)
+      ? current.filter((c) => c !== ctrl)
+      : [...current, ctrl];
+    setFormData({ ...formData, linkedControlRefs: next });
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -417,6 +456,85 @@ export function EditRegulatoryTextModal({
                   placeholder="Commentaires / historique..."
                   className="mt-1 h-9 text-xs rounded-xl"
                 />
+              </div>
+            </div>
+          </div>
+
+          {/* Section 4 : Documents de preuve & Contrôles liés */}
+          <div className="p-4 rounded-xl bg-slate-50/70 dark:bg-slate-950/50 border border-slate-200/80 dark:border-slate-800 space-y-3">
+            <h4 className="text-xs font-black uppercase tracking-wider text-purple-700 dark:text-purple-400 flex items-center gap-1.5">
+              <Link2 className="h-3.5 w-3.5" />
+              4. Documents de Preuve & Contrôles Liés
+            </h4>
+
+            <div>
+              <Label className="text-xs font-semibold">Lien direct vers le texte officiel (URL)</Label>
+              <Input
+                value={formData.sourceUrl || ''}
+                onChange={(e) => setFormData({ ...formData, sourceUrl: e.target.value })}
+                placeholder="https://www.cga.gov.tn/... ou https://juridoc.tn/..."
+                className="mt-1 h-9 text-xs rounded-xl"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+              <div className="space-y-2">
+                <Label className="text-xs font-semibold flex items-center gap-1.5">
+                  <FileText className="h-3.5 w-3.5 text-sky-600" />
+                  Documents rattachés (Gestion Documentaire)
+                </Label>
+                <div className="max-h-36 overflow-y-auto space-y-1.5 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  {documents.length === 0 ? (
+                    <p className="text-[11px] text-slate-400 italic">Aucun document disponible dans le référentiel.</p>
+                  ) : (
+                    documents.map((docItem) => {
+                      const checked = (formData.linkedDocumentIds || []).includes(docItem.id);
+                      return (
+                        <label
+                          key={docItem.id}
+                          className="flex items-center gap-2 p-1.5 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800/60 cursor-pointer text-xs"
+                        >
+                          <Checkbox
+                            checked={checked}
+                            onCheckedChange={() => toggleLinkedDoc(docItem.id)}
+                          />
+                          <span className="truncate flex-1 font-medium text-slate-700 dark:text-slate-200">
+                            {docItem.name}
+                          </span>
+                          <Badge variant="outline" className="text-[9px] shrink-0">
+                            {docItem.status}
+                          </Badge>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <Label className="text-xs font-semibold flex items-center gap-1.5">
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                  Contrôles de conformité rattachés
+                </Label>
+                <div className="max-h-36 overflow-y-auto space-y-1.5 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  {CONTROL_REFERENCE_DOMAINS.map((ctrl) => {
+                    const checked = (formData.linkedControlRefs || []).includes(ctrl);
+                    return (
+                      <label
+                        key={ctrl}
+                        className="flex items-center gap-2 p-1.5 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800/60 cursor-pointer text-xs"
+                      >
+                        <Checkbox
+                          checked={checked}
+                          onCheckedChange={() => toggleLinkedControl(ctrl)}
+                        />
+                        <span className="text-slate-700 dark:text-slate-200 font-medium leading-tight">
+                          {ctrl}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
               </div>
             </div>
           </div>

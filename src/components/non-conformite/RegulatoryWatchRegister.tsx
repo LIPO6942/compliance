@@ -36,48 +36,41 @@ import { RegulatoryPerimeterCard } from './RegulatoryPerimeterCard';
 import { RegulatorySourcesCard } from './RegulatorySourcesCard';
 import { RegulatoryListsModal } from './RegulatoryListsModal';
 import { EditRegulatoryTextModal } from './EditRegulatoryTextModal';
+import { useRegulatoryWatch } from '@/contexts/RegulatoryWatchContext';
 import ExcelJS from 'exceljs';
-
-const STORAGE_KEY = 'mae_regulatory_watch_register_v2026_realigned_clean';
 
 export function RegulatoryWatchRegister() {
   const { toast } = useToast();
-  const [items, setItems] = useState<RegulatoryWatchItem[]>(INITIAL_REGULATORY_WATCH_DATA);
+  const {
+    items,
+    syncStatus,
+    pendingDraftItem,
+    clearPendingDraft,
+    saveAllItems,
+    addOrUpdateItem,
+    deleteItem,
+    quickUpdateStatus,
+    resetToDefaults,
+  } = useRegulatoryWatch();
+
   const [activeSubTab, setActiveSubTab] = useState<'tableau' | 'perimetre' | 'sources'>('tableau');
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<RegulatoryWatchItem | null>(null);
+  const [draftItem, setDraftItem] = useState<RegulatoryWatchItem | null>(null);
   const [isListsModalOpen, setIsListsModalOpen] = useState(false);
 
-  // Load from localStorage if available
+  // Ouvrir automatiquement la modale pré-remplie lorsqu'un texte vient d'Intelligence Flux
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          setItems(parsed);
-        }
-      }
-    } catch (e) {
-      console.error('Error loading saved regulatory watch data', e);
+    if (pendingDraftItem) {
+      setActiveSubTab('tableau');
+      setEditingItem(null);
+      setDraftItem(pendingDraftItem);
+      setIsEditModalOpen(true);
     }
-  }, []);
+  }, [pendingDraftItem]);
 
-  // Save to localStorage
-  const saveItems = (newItems: RegulatoryWatchItem[]) => {
-    setItems(newItems);
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(newItems));
-    } catch (e) {
-      console.error('Error saving regulatory watch data', e);
-    }
-  };
-
-  const handleQuickStatusChange = (id: number, newStatus: ComplianceState) => {
-    const updated = items.map((item) =>
-      item.id === id ? { ...item, etatConformite: newStatus } : item
-    );
-    saveItems(updated);
+  const handleQuickStatusChange = async (id: number, newStatus: ComplianceState) => {
+    await quickUpdateStatus(id, newStatus);
     toast({
       title: 'Statut de conformité mis à jour',
       description: `Le texte N°${id} est désormais classé en "${newStatus}".`,
@@ -85,46 +78,43 @@ export function RegulatoryWatchRegister() {
   };
 
   const handleOpenAdd = () => {
-    const nextId = items.length > 0 ? Math.max(...items.map((i) => i.id)) + 1 : 1;
     setEditingItem(null);
+    setDraftItem(null);
     setIsEditModalOpen(true);
   };
 
   const handleOpenEdit = (item: RegulatoryWatchItem) => {
+    setDraftItem(null);
     setEditingItem(item);
     setIsEditModalOpen(true);
   };
 
-  const handleDelete = (id: number) => {
-    const updated = items.filter((i) => i.id !== id);
-    saveItems(updated);
+  const handleDelete = async (id: number) => {
+    await deleteItem(id);
     toast({
       title: 'Texte supprimé',
       description: `La référence N°${id} a été retirée du registre.`,
     });
   };
 
-  const handleSaveItem = (savedItem: RegulatoryWatchItem) => {
-    let updated: RegulatoryWatchItem[];
-    if (editingItem) {
-      updated = items.map((i) => (i.id === savedItem.id ? savedItem : i));
-      toast({
-        title: 'Texte réglementaire actualisé',
-        description: `La référence N°${savedItem.id} a été mise à jour avec succès.`,
-      });
-    } else {
-      updated = [...items, savedItem];
-      toast({
-        title: 'Nouveau texte ajouté',
-        description: `Le texte N°${savedItem.id} a été inséré dans le registre.`,
-      });
+  const handleSaveItem = async (savedItem: RegulatoryWatchItem) => {
+    const isEdit = Boolean(editingItem);
+    await addOrUpdateItem(savedItem, isEdit);
+    if (pendingDraftItem) {
+      clearPendingDraft();
+      setDraftItem(null);
     }
-    saveItems(updated);
+    toast({
+      title: isEdit ? 'Texte réglementaire actualisé' : 'Nouveau texte ajouté',
+      description: isEdit
+        ? `La référence N°${savedItem.id} a été mise à jour et synchronisée.`
+        : `Le texte N°${savedItem.id} a été inséré dans le registre partagé.`,
+    });
   };
 
-  const handleResetDefaults = () => {
+  const handleResetDefaults = async () => {
     if (window.confirm('Voulez-vous réinitialiser le registre avec les 37 textes réglementaires officiels par défaut ?')) {
-      saveItems(INITIAL_REGULATORY_WATCH_DATA);
+      await resetToDefaults();
       toast({
         title: 'Registre réinitialisé',
         description: 'Les 37 textes originaux ont été restaurés.',
@@ -193,10 +183,10 @@ export function RegulatoryWatchRegister() {
       });
 
       if (importedItems.length > 0) {
-        saveItems(importedItems);
+        await saveAllItems(importedItems);
         toast({
           title: 'Importation Excel réussie',
-          description: `${importedItems.length} textes réglementaires importés avec la colonne Source et Observations.`,
+          description: `${importedItems.length} textes réglementaires importés et synchronisés.`,
         });
       } else {
         toast({
@@ -433,6 +423,15 @@ export function RegulatoryWatchRegister() {
               <span className="text-[10px] font-bold text-slate-300">
                 Corpus Sectoriel & Transversal ({items.length} Textes)
               </span>
+              <span
+                className={
+                  syncStatus === 'firebase'
+                    ? 'text-[10px] font-bold bg-emerald-500/20 text-emerald-200 px-2 py-0.5 rounded-full border border-emerald-400/30'
+                    : 'text-[10px] font-bold bg-amber-500/20 text-amber-200 px-2 py-0.5 rounded-full border border-amber-400/30'
+                }
+              >
+                {syncStatus === 'firebase' ? '☁️ Synchronisé Cloud' : '💾 Mode Local'}
+              </span>
             </div>
 
             <h1 className="text-2xl sm:text-3xl lg:text-4xl font-black text-white tracking-tight leading-tight">
@@ -574,8 +573,15 @@ export function RegulatoryWatchRegister() {
       {/* ── Modals ─────────────────────────────────────────────────────────── */}
       <EditRegulatoryTextModal
         open={isEditModalOpen}
-        onOpenChange={setIsEditModalOpen}
+        onOpenChange={(open) => {
+          setIsEditModalOpen(open);
+          if (!open) {
+            clearPendingDraft();
+            setDraftItem(null);
+          }
+        }}
         item={editingItem}
+        draftItem={draftItem}
         onSave={handleSaveItem}
         nextId={items.length > 0 ? Math.max(...items.map((i) => i.id)) + 1 : 1}
       />

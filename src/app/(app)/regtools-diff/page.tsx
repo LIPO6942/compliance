@@ -4,6 +4,7 @@ import React, { useState, useMemo, useCallback, useEffect } from "react";
 import * as XLSX from "xlsx";
 import { ClientSearchPanel } from "@/components/rapprochement/ClientSearchPanel";
 import { MissingFichesTracker } from "@/components/rapprochement/MissingFichesTracker";
+import { CnlctScreeningPanel } from "@/components/rapprochement/CnlctScreeningPanel";
 import {
   Upload,
   FileSpreadsheet,
@@ -1496,7 +1497,7 @@ export default function RegtoolsDiffPage() {
   const [statsSortDirection, setStatsSortDirection] = useState<"asc" | "desc">("asc");
 
   // Page Tab state and History state
-  const [pageTab, setPageTab] = useState<"new" | "history" | "search" | "tracker">("new");
+  const [pageTab, setPageTab] = useState<"new" | "history" | "search" | "tracker" | "cnlct">("new");
   const [savedReports, setSavedReports] = useState<any[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [isSavingReport, setIsSavingReport] = useState(false);
@@ -5803,6 +5804,17 @@ export default function RegtoolsDiffPage() {
             >
               📋 Suivi Écarts
             </button>
+            <button
+              onClick={() => { setPageTab("cnlct"); loadHistory().then(() => loadCrossMonthData()); }}
+              className={cn(
+                "flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-all",
+                pageTab === "cnlct"
+                  ? "bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm"
+                  : "text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
+              )}
+            >
+              🛡️ Cross-Filtrage CNLCT
+            </button>
           </div>
         </div>
       </div>
@@ -5828,6 +5840,12 @@ export default function RegtoolsDiffPage() {
             savedReports={crossMonthReports.length > 0 ? crossMonthReports : savedReports}
             resolveAgencyInfo={resolveAgencyInfo}
             isExternalLoading={isLoadingCrossMonth}
+          />
+        </div>
+      ) : pageTab === "cnlct" ? (
+        <div className="min-h-[600px]">
+          <CnlctScreeningPanel
+            savedReports={crossMonthReports.length > 0 ? crossMonthReports : savedReports}
           />
         </div>
       ) : pageTab === "new" ? (

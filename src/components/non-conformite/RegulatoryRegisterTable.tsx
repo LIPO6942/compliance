@@ -6,10 +6,6 @@ import {
   ComplianceState,
 } from '@/types/regulatoryWatch';
 import {
-  Search,
-  Filter,
-  ChevronDown,
-  ChevronUp,
   Edit2,
   Trash2,
   CheckCircle2,
@@ -25,7 +21,15 @@ import {
   Check,
   MoreVertical,
   ExternalLink,
+  Search,
+  Filter,
+  ChevronDown,
+  ChevronUp,
+  Link2,
+  ShieldCheck,
 } from 'lucide-react';
+import Link from 'next/link';
+import { useDocuments } from '@/contexts/DocumentsContext';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -60,6 +64,7 @@ export function RegulatoryRegisterTable({
   onDelete,
   onQuickStatusChange,
 }: RegulatoryRegisterTableProps) {
+  const { documents } = useDocuments();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDomain, setSelectedDomain] = useState<string>('all');
   const [selectedType, setSelectedType] = useState<string>('all');
@@ -425,9 +430,26 @@ export function RegulatoryRegisterTable({
 
                         {/* Processus */}
                         <td className="py-3 px-3">
-                          <span className="text-xs text-slate-700 dark:text-slate-300 font-medium">
-                            {item.processus || 'Transversal'}
-                          </span>
+                          <div className="space-y-1">
+                            <span className="text-xs text-slate-700 dark:text-slate-300 font-medium block">
+                              {item.processus || 'Transversal'}
+                            </span>
+                            {((item.linkedDocumentIds && item.linkedDocumentIds.length > 0) ||
+                              (item.linkedControlRefs && item.linkedControlRefs.length > 0)) && (
+                                <div className="flex items-center gap-1 flex-wrap">
+                                  {item.linkedDocumentIds && item.linkedDocumentIds.length > 0 && (
+                                    <Badge variant="outline" className="text-[9px] px-1.5 py-0 bg-sky-50 text-sky-700 border-sky-200">
+                                      📄 {item.linkedDocumentIds.length} doc(s)
+                                    </Badge>
+                                  )}
+                                  {item.linkedControlRefs && item.linkedControlRefs.length > 0 && (
+                                    <Badge variant="outline" className="text-[9px] px-1.5 py-0 bg-emerald-50 text-emerald-700 border-emerald-200">
+                                      🛡️ {item.linkedControlRefs.length} contrôle(s)
+                                    </Badge>
+                                  )}
+                                </div>
+                              )}
+                          </div>
                         </td>
 
                         {/* État de conformité */}
@@ -579,6 +601,79 @@ export function RegulatoryRegisterTable({
                                       {item.preuve || '—'}
                                     </p>
                                   </div>
+
+                                  {((item.linkedDocumentIds && item.linkedDocumentIds.length > 0) ||
+                                    (item.linkedControlRefs && item.linkedControlRefs.length > 0) ||
+                                    item.sourceUrl) && (
+                                      <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+                                        {item.linkedDocumentIds && item.linkedDocumentIds.length > 0 && (
+                                          <div>
+                                            <span className="text-[10px] font-bold text-sky-600 dark:text-sky-400 block mb-1">
+                                              Documents rattachés :
+                                            </span>
+                                            <div className="flex flex-wrap gap-1">
+                                              {item.linkedDocumentIds.map((docId) => {
+                                                const found = documents.find((d) => d.id === docId);
+                                                if (!found) return null;
+                                                return found.url ? (
+                                                  <a
+                                                    key={docId}
+                                                    href={found.url}
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
+                                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-sky-50 text-sky-700 border border-sky-200 hover:bg-sky-100"
+                                                  >
+                                                    📄 {found.name}
+                                                    <ExternalLink className="h-2.5 w-2.5" />
+                                                  </a>
+                                                ) : (
+                                                  <Link
+                                                    key={docId}
+                                                    href="/documents"
+                                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-sky-50 text-sky-700 border border-sky-200 hover:bg-sky-100"
+                                                  >
+                                                    📄 {found.name} ({found.status})
+                                                  </Link>
+                                                );
+                                              })}
+                                            </div>
+                                          </div>
+                                        )}
+
+                                        {item.linkedControlRefs && item.linkedControlRefs.length > 0 && (
+                                          <div>
+                                            <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 block mb-1">
+                                              Contrôles associés :
+                                            </span>
+                                            <div className="flex flex-wrap gap-1">
+                                              {item.linkedControlRefs.map((ctrl) => (
+                                                <Link
+                                                  key={ctrl}
+                                                  href="/controle-suivi"
+                                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100"
+                                                >
+                                                  <ShieldCheck className="h-2.5 w-2.5" />
+                                                  {ctrl}
+                                                </Link>
+                                              ))}
+                                            </div>
+                                          </div>
+                                        )}
+
+                                        {item.sourceUrl && (
+                                          <a
+                                            href={item.sourceUrl}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-600 hover:underline pt-0.5"
+                                          >
+                                            <Link2 className="h-3 w-3" />
+                                            Ouvrir le texte officiel
+                                            <ExternalLink className="h-2.5 w-2.5" />
+                                          </a>
+                                        )}
+                                      </div>
+                                    )}
                                 </div>
 
                                 {/* Section C : Plan d'Action & Remédiation */}
@@ -602,10 +697,10 @@ export function RegulatoryRegisterTable({
                                           item.statutAction === 'En cours'
                                             ? 'bg-blue-50 text-blue-700 border-blue-200'
                                             : item.statutAction === 'Réalisée'
-                                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                            : item.statutAction === 'En retard'
-                                            ? 'bg-rose-50 text-rose-700 border-rose-200'
-                                            : 'bg-slate-100 text-slate-700 border-slate-200'
+                                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                              : item.statutAction === 'En retard'
+                                                ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                                : 'bg-slate-100 text-slate-700 border-slate-200'
                                         )}
                                       >
                                         {item.statutAction || 'Non démarrée'}

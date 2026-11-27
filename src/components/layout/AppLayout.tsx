@@ -67,6 +67,7 @@ import { MemoEditorModalWrapper } from "@/components/memos/MemoEditorModalWrappe
 import { FloatingPinnedMemoWidget } from "@/components/memos/FloatingPinnedMemoWidget";
 import { DeviceApprovalModal } from "@/components/auth/DeviceApprovalModal";
 import { DeviceApprovalHeaderTrigger } from "@/components/auth/DeviceApprovalHeaderTrigger";
+import { GlobalCommandSearch, GlobalSearchTrigger } from "@/components/layout/GlobalCommandSearch";
 import { useNews } from "@/contexts/NewsContext";
 
 interface NavItem {
@@ -511,6 +512,9 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="flex items-center gap-3">
+            {/* Déclencheur Recherche Globale Ctrl + K */}
+            <GlobalSearchTrigger />
+
             {/* Déclencheur Autorisation d'Appareil */}
             <DeviceApprovalHeaderTrigger />
 
@@ -526,7 +530,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                   "relative hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-all",
                   hasActiveFlash && "text-rose-600 hover:text-rose-700 bg-rose-50/50 dark:bg-rose-950/30"
                 )}
-                title={hasActiveFlash ? "🚨 Notification Flash JORT / CGA active" : "Centre d'Alertes GRC"}
+                title={hasActiveFlash ? "🚨 Notification Flash JORT / CGA active" : "Centre d'Alertes Conformité"}
               >
                 <BellRing className={cn("h-5 w-5", hasActiveFlash ? "text-rose-600 animate-pulse" : "text-slate-600 dark:text-slate-300")} />
                 {(newAlertsCount > 0 || hasActiveFlash) && (
@@ -557,6 +561,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
         <FloatingPinnedMemoWidget />
         {/* Modal d'approbation temps-réel de nouveaux appareils */}
         <DeviceApprovalModal />
+        {/* Modal de recherche globale rapide (Ctrl + K) */}
+        <GlobalCommandSearch />
       </SidebarInset>
     </SidebarProvider>
   );

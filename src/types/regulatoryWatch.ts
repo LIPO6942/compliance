@@ -43,8 +43,23 @@ export interface RegulatoryWatchItem {
   echeance?: string;
   statutAction?: ActionStatus;
   source?: string;
+  sourceUrl?: string;
   observations?: string;
+  linkedDocumentIds?: string[];
+  linkedControlRefs?: string[];
+  updatedAt?: string;
 }
+
+export const CONTROL_REFERENCE_DOMAINS: string[] = [
+  'Contrôle KYC & Identification Clientèle',
+  'Filtrage PPE & Sanctions CNLCT / ONU',
+  'Surveillance Opérations & Déclarations CTAF',
+  'Rapprochement RegTools & Qualité Base Clients',
+  'Conformité Contrats & Produits Vie / Non-Vie',
+  'Externalisation & Prestataires (Règlement 03/2025)',
+  'Protection des Données Personnelles (INPDP)',
+  'Reporting Prudentiel & Actuariel CGA',
+];
 
 export interface RegulatorySourceItem {
   source: string;

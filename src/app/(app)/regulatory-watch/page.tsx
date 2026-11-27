@@ -49,6 +49,37 @@ export default function RegulatoryWatchPage() {
     },
   });
 
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const stored = sessionStorage.getItem("pending_regulatory_analysis_item");
+      if (stored) {
+        const item = JSON.parse(stored);
+        sessionStorage.removeItem("pending_regulatory_analysis_item");
+        const formattedText = `Source : ${item.source || 'Veille Officielle'}${item.date ? ` (${item.date})` : ''}\nTitre : ${item.title || ''}${item.url ? `\nLien : ${item.url}` : ''}\n\nRésumé / Dispositif :\n${item.description || item.title || ''}`;
+        form.setValue("regulationText", formattedText, { shouldValidate: true });
+
+        // Auto-sélectionner les mots-clés pertinents si présents dans le texte
+        if (keywordOptions && keywordOptions.length > 0) {
+          const lower = formattedText.toLowerCase();
+          const matched = keywordOptions
+            .filter(k => lower.includes(k.label.toLowerCase()) || lower.includes(k.id.toLowerCase()))
+            .map(k => k.id);
+          if (matched.length > 0) {
+            form.setValue("keywords", matched, { shouldValidate: true });
+          }
+        }
+
+        toast({
+          title: "📄 Texte importé pour analyse IA",
+          description: `Pré-rempli depuis la veille : ${item.title?.substring(0, 60)}...`,
+        });
+      }
+    } catch (e) {
+      console.warn("Erreur lecture brouillon analyse", e);
+    }
+  }, [keywordOptions, form, toast]);
+
   const handleAddKeyword = async () => {
     if (!newKeyword.trim()) return;
     await addKeyword(newKeyword);
@@ -288,7 +319,7 @@ export default function RegulatoryWatchPage() {
             <div>
               <Badge className="bg-emerald-500 text-white border-none text-[8px] font-black uppercase px-2 mb-2">Score de Pertinence : 98%</Badge>
               <CardTitle className="text-4xl font-black font-headline tracking-tight uppercase italic">Intelligence <span className="text-primary">Report</span></CardTitle>
-              <CardDescription className="text-base font-medium mt-1">Interprétation cognitive générée par l'assistant GRC.</CardDescription>
+              <CardDescription className="text-base font-medium mt-1">Interprétation cognitive générée par l'assistant Conformité.</CardDescription>
             </div>
             <div className="flex gap-4 w-full md:w-auto">
               <Button size="lg" variant="outline" className="flex-1 md:flex-none h-14 rounded-2xl border-rose-200 text-rose-600 font-black uppercase text-xs tracking-widest hover:bg-rose-50" onClick={handleRejectSuggestions}>

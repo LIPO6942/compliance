@@ -47,7 +47,7 @@ export const APP_SECTIONS: AppSectionOption[] = [
   { href: "/risk-mapping?tab=dmr", label: "DMR (Dispositif Maîtrise des Risques)", group: "Gestion des Risques" },
   { href: "/risk-mapping?tab=plan-actions", label: "Plan d'actions des Risques", group: "Gestion des Risques" },
   { href: "/risk-mapping?tab=matrix", label: "Matrice des Risques KYC", group: "Gestion des Risques" },
-  { href: "/documents", label: "Gestion Documentaire", group: "Preuves & GRC" },
+  { href: "/documents", label: "Gestion Documentaire", group: "Preuves & Conformité" },
   { href: "/training", label: "Formations et Sensibilisation", group: "RH & Culture" },
   { href: "/reports", label: "Reporting Automatisé", group: "Pilotage" },
   { href: "/regtools-diff", label: "Rapprochement Clients RegTools", group: "Contrôle Opérationnel" },

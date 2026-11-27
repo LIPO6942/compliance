@@ -190,6 +190,12 @@ service cloud.firestore {
       allow read, write: if true;  // Synchronisé pour l'ensemble de l'équipe
     }
     // ============================================
+    // REGULATORY WATCH REGISTER - Registre de veille réglementaire
+    // ============================================
+    match /regulatoryWatchRegister/{document=**} {
+      allow read, write: if true;  // Synchronisé pour l'ensemble de l'équipe
+    }
+    // ============================================
     // DEVICE AUTHORIZATIONS - Sécurité et jumelage d'appareils
     // ============================================
     match /device_authorizations/{requestId} {
