@@ -9,17 +9,55 @@
  */
 
 import { z } from 'zod';
-import type { NewsItem } from '@/types/compliance';
+import type { NewsItem, NewsFeedDiagnostics, NewsSourceDiagnostic } from '@/types/compliance';
 import Parser from 'rss-parser';
 import { LEGAL_KNOWLEDGE_BASE } from '../constants/knowledge-base';
 
+const createRssParser = () =>
+    new Parser({
+        timeout: 6500,
+        headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            Accept: 'application/rss+xml, application/xml, text/xml, */*',
+        },
+    });
+
+function extractItemDate(item: any): Date {
+    const raw = item?.isoDate || item?.pubDate || item?.published || item?.updated;
+    if (raw) {
+        const parsed = new Date(raw);
+        if (!Number.isNaN(parsed.getTime())) {
+            return parsed;
+        }
+    }
+    return new Date();
+}
+
+function sortRssItemsByDateDesc(items: any[]): any[] {
+    return [...items].sort((a, b) => extractItemDate(b).getTime() - extractItemDate(a).getTime());
+}
+
+function isIrrelevantNoise(title: string, description: string = ''): boolean {
+    const text = `${title} ${description}`.toLowerCase();
+    const noiseKeywords = [
+        'motocycle', 'motocycles', 'vente des motos', 'motos en tunisie',
+        'mondial 2030', 'sonarges', 'coupe du monde', 'ligue 1', 'football',
+        'tournoi', 'match amical', 'recette cuisine', 'météo tunisie'
+    ];
+    const hasExplicitCompliance = [
+        'assurance', 'assurances', 'cga', 'ctaf', 'jort', 'lcb-ft', 'aml',
+        'blanchiment', 'inpdp', 'conformité réglementaire', 'gafi', 'fatf', 'sanction'
+    ].some(kw => text.includes(kw));
+
+    return !hasExplicitCompliance && noiseKeywords.some(nk => text.includes(nk));
+}
 
 const ComplianceNewsOutputSchema = z.array(
     z.object({
         id: z.string().describe("Un identifiant unique pour l'actualité."),
         title: z.string().describe("Le titre de l'article de presse."),
         date: z.string().describe("La date de publication au format AAAA-MM-JJ."),
-        source: z.enum(["NewsAPI", "GNews", "MarketAux", "Google News", "CGA", "JORT", "GAFI", "OFAC", "UE", "AML Intelligence", "ComplyAdvantage", "KPMG", "FATF", "Juridoc.tn", "Autre"]).describe("La source de l'information."),
+        source: z.enum(["NewsAPI", "GNews", "MarketAux", "Google News", "CGA", "JORT", "BCT", "CTAF", "GAFI", "OFAC", "UE", "AML Intelligence", "ComplyAdvantage", "KPMG", "FATF", "Juridoc.tn", "Autre"]).describe("La source de l'information."),
         description: z.string().describe("Une courte description (1-2 phrases) de l'actualité."),
         url: z.string().url().optional().describe("L'URL vers l'article complet, si disponible."),
         imageUrl: z.string().url().optional().describe("L'URL d'une image pour l'article."),
@@ -39,7 +77,15 @@ const ComplianceNewsOutputSchema = z.array(
 export type ComplianceNewsOutput = z.infer<typeof ComplianceNewsOutputSchema>;
 
 export async function fetchComplianceNews(): Promise<ComplianceNewsOutput> {
-    return fetchComplianceNewsFlow();
+    const result = await fetchComplianceNewsFlowWithDiagnostics();
+    return result.items;
+}
+
+export async function fetchComplianceNewsWithDiagnostics(): Promise<{
+    items: ComplianceNewsOutput;
+    diagnostics: NewsFeedDiagnostics;
+}> {
+    return fetchComplianceNewsFlowWithDiagnostics();
 }
 
 export async function summarizeNewsFlow(newsItems: NewsItem[]): Promise<string> {
@@ -62,10 +108,10 @@ const fetchFromNewsAPI = async (): Promise<NewsItem[]> => {
     if (!NEWS_API_KEY) return [];
 
     try {
-        const query = encodeURIComponent('("conformité GRC" OR "compliance LCB-FT" OR "anti-corruption" OR "FATF") AND (Tunisie OR "Banque Centrale" OR "CTAF" OR "CGA Tunisie" OR "INPDP")');
-        const url = `https://newsapi.org/v2/everything?q=${query}&language=fr&sortBy=relevancy&pageSize=20&apiKey=${NEWS_API_KEY}`;
+        const query = encodeURIComponent('("conformité" OR "LCB-FT" OR "blanchiment" OR "CGA" OR "assurance") AND (Tunisie OR "CTAF" OR "INPDP" OR "GAFI")');
+        const url = `https://newsapi.org/v2/everything?q=${query}&language=fr&sortBy=publishedAt&pageSize=20&apiKey=${NEWS_API_KEY}`;
 
-        const response = await fetch(url);
+        const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(6000) });
         if (!response.ok) return [];
 
         const newsData = await response.json() as { articles?: any[], status: string };
@@ -97,10 +143,10 @@ const fetchFromGNews = async (): Promise<NewsItem[]> => {
     if (!GNEWS_API_KEY) return [];
 
     try {
-        const query = encodeURIComponent('"conformité" Tunisie OR "LCB-FT" Tunisie OR "GAFI" OR "FATF" OR "CTAF" OR "BCT" OR "CMF Tunisie"');
-        const url = `https://gnews.io/api/v4/search?q=${query}&lang=fr&topic=business&max=20&apikey=${GNEWS_API_KEY}`;
+        const query = encodeURIComponent('"conformité" Tunisie OR "LCB-FT" OR "GAFI" OR "FATF" OR "CTAF" OR "CGA" Tunisie');
+        const url = `https://gnews.io/api/v4/search?q=${query}&lang=fr&max=20&apikey=${GNEWS_API_KEY}`;
 
-        const response = await fetch(url);
+        const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(6000) });
         if (!response.ok) return [];
 
         const newsData = await response.json() as { articles?: any[] };
@@ -132,10 +178,10 @@ const fetchFromMarketAux = async (): Promise<NewsItem[]> => {
     if (!MARKETAUX_API_KEY) return [];
 
     try {
-        const query = encodeURIComponent('("compliance" OR "regulatory" OR "AML-CFT" OR "Anti-Bribery") AND (finance OR insurance)');
-        const url = `https://api.marketaux.com/v1/news/all?search=${query}&language=fr&limit=20&api_token=${MARKETAUX_API_KEY}`;
+        const query = encodeURIComponent('("compliance" OR "regulatory" OR "AML" OR "insurance")');
+        const url = `https://api.marketaux.com/v1/news/all?search=${query}&language=fr,en&limit=15&api_token=${MARKETAUX_API_KEY}`;
 
-        const response = await fetch(url);
+        const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(6000) });
         if (!response.ok) return [];
 
         const newsData = await response.json() as { data?: any[] };
@@ -145,13 +191,14 @@ const fetchFromMarketAux = async (): Promise<NewsItem[]> => {
             .map((article: any): NewsItem | null => {
                 if (!article?.title || !article.url) return null;
                 return {
-                    id: article.uuid,
+                    id: article.uuid || article.url,
                     title: article.title,
                     date: new Date(article.published_on).toISOString().split('T')[0],
                     source: 'MarketAux',
                     description: article.description || "Aucune description disponible.",
                     url: article.url,
                     imageUrl: article.image_url || undefined,
+                    country: 'INTL',
                 };
             })
             .filter((item): item is NewsItem => item !== null);
@@ -161,31 +208,35 @@ const fetchFromMarketAux = async (): Promise<NewsItem[]> => {
     }
 };
 
-// Fetcher for Google News RSS
+// Fetcher for Google News RSS (Tunisie Conformité, Assurances CGA, CTAF, JORT, LCB-FT)
 const fetchFromGoogleNewsRSS = async (): Promise<NewsItem[]> => {
     try {
-        const parser = new Parser();
-        const query = encodeURIComponent('(Conformité Tunisie) OR (LCB-FT Tunisie) OR (CTAF Tunisie) OR (CGA Tunisie) OR (BCT réglementation) OR (INPDP protection données) OR (assurance Tunisie réglementation)');
+        const parser = createRssParser();
+        const query = encodeURIComponent('("CGA" OR "CTAF" OR "JORT" OR "LCB-FT" OR "INPDP" OR "blanchiment" OR ("assurance" ("réglementation" OR "agrément" OR "circulaire" OR "décret" OR "loi")) OR "conformité réglementaire") Tunisie when:30d');
         const url = `https://news.google.com/rss/search?q=${query}&hl=fr&gl=TN&ceid=TN:fr`;
 
         const feed = await parser.parseURL(url);
         if (!feed.items) return [];
 
-        return feed.items.slice(0, 20).map((item: any): NewsItem | null => {
-            if (!item.title || !item.link) return null;
-            const itemDate = item.isoDate ? new Date(item.isoDate) : new Date(); // Fallback to current date
-            return {
-                id: item.guid || item.link,
-                title: item.title,
-                date: itemDate.toISOString().split('T')[0],
-                source: 'Google News',
-                description: item.contentSnippet || 'Actualité réglementaire tunisienne.',
-                url: item.link,
-                imageUrl: undefined,
-                isHighPriority: true,
-                country: 'TN',
-            };
-        }).filter((item: NewsItem | null): item is NewsItem => item !== null);
+        const sortedItems = sortRssItemsByDateDesc(feed.items);
+
+        return sortedItems
+            .filter((item: any) => item.title && item.link && !isIrrelevantNoise(item.title, item.contentSnippet || ''))
+            .slice(0, 20)
+            .map((item: any): NewsItem => {
+                const itemDate = extractItemDate(item);
+                return {
+                    id: item.guid || item.link,
+                    title: item.title,
+                    date: itemDate.toISOString().split('T')[0],
+                    source: 'Google News',
+                    description: item.contentSnippet || 'Actualité réglementaire tunisienne.',
+                    url: item.link,
+                    imageUrl: undefined,
+                    isHighPriority: true,
+                    country: 'TN',
+                };
+            });
 
     } catch (error) {
         console.error("[NEWS FLOW] Error fetching from Google News RSS:", error);
@@ -193,32 +244,53 @@ const fetchFromGoogleNewsRSS = async (): Promise<NewsItem[]> => {
     }
 };
 
-// Fetcher for AML Intelligence RSS
+// Fetcher for AML Intelligence (direct RSS avec repli automatique Google News AML/OFAC)
 const fetchFromAMLIntelligence = async (): Promise<NewsItem[]> => {
+    const parser = createRssParser();
     try {
-        const parser = new Parser();
-        const url = `https://amlintelligence.com/feed`;
+        const feed = await parser.parseURL(`https://amlintelligence.com/feed`);
+        if (feed.items && feed.items.length > 0) {
+            return sortRssItemsByDateDesc(feed.items).slice(0, 10).map((item: any): NewsItem | null => {
+                if (!item.title || !item.link) return null;
+                const itemDate = extractItemDate(item);
+                return {
+                    id: item.guid || item.link,
+                    title: item.title,
+                    date: itemDate.toISOString().split('T')[0],
+                    source: 'AML Intelligence',
+                    description: item.contentSnippet || 'Actualité spécialisée LCB-FT.',
+                    url: item.link,
+                    imageUrl: undefined,
+                    country: 'INTL',
+                };
+            }).filter((item: NewsItem | null): item is NewsItem => item !== null);
+        }
+    } catch {
+        // Cloudflare 503 fréquent sur amlintelligence.com/feed : repli transparent sur Google News AML
+    }
 
-        const feed = await parser.parseURL(url);
+    try {
+        const query = encodeURIComponent('("AML" OR "anti-money laundering" OR "financial crime compliance" OR "sanctions") when:14d');
+        const fallbackUrl = `https://news.google.com/rss/search?q=${query}&hl=en&gl=US&ceid=US:en`;
+        const feed = await parser.parseURL(fallbackUrl);
         if (!feed.items) return [];
 
-        return feed.items.slice(0, 10).map((item: any): NewsItem | null => {
+        return sortRssItemsByDateDesc(feed.items).slice(0, 10).map((item: any): NewsItem | null => {
             if (!item.title || !item.link) return null;
-            const itemDate = item.isoDate ? new Date(item.isoDate) : new Date();
+            const itemDate = extractItemDate(item);
             return {
                 id: item.guid || item.link,
                 title: item.title,
                 date: itemDate.toISOString().split('T')[0],
                 source: 'AML Intelligence',
-                description: item.contentSnippet || 'Actualité spécialisée LCB-FT.',
+                description: item.contentSnippet || 'Actualité internationale LCB-FT & Sanctions.',
                 url: item.link,
                 imageUrl: undefined,
                 country: 'INTL',
             };
         }).filter((item: NewsItem | null): item is NewsItem => item !== null);
-
     } catch (error) {
-        console.error("[NEWS FLOW] Error fetching from AML Intelligence RSS:", error);
+        console.error("[NEWS FLOW] Error fetching AML fallback:", error);
         return [];
     }
 };
@@ -226,15 +298,15 @@ const fetchFromAMLIntelligence = async (): Promise<NewsItem[]> => {
 // Fetcher for ComplyAdvantage RSS
 const fetchFromComplyAdvantage = async (): Promise<NewsItem[]> => {
     try {
-        const parser = new Parser();
+        const parser = createRssParser();
         const url = `https://complyadvantage.com/feed`;
 
         const feed = await parser.parseURL(url);
         if (!feed.items) return [];
 
-        return feed.items.slice(0, 10).map((item: any): NewsItem | null => {
+        return sortRssItemsByDateDesc(feed.items).slice(0, 10).map((item: any): NewsItem | null => {
             if (!item.title || !item.link) return null;
-            const itemDate = item.isoDate ? new Date(item.isoDate) : new Date();
+            const itemDate = extractItemDate(item);
             return {
                 id: item.guid || item.link,
                 title: item.title,
@@ -248,25 +320,23 @@ const fetchFromComplyAdvantage = async (): Promise<NewsItem[]> => {
         }).filter((item: NewsItem | null): item is NewsItem => item !== null);
 
     } catch (error) {
-        // Fallback or retry logic can be added here if needed
         console.error("[NEWS FLOW] Error fetching from ComplyAdvantage RSS:", error);
         return [];
     }
 };
 
-// Fetcher for KPMG Compliance RSS (via search as direct general feed is often gated)
+// Fetcher for KPMG Compliance RSS (via Google News RSS with recency window)
 const fetchFromKPMG = async (): Promise<NewsItem[]> => {
     try {
-        const parser = new Parser();
-        // KPMG often uses specific regional or topical feeds. This targets general regulatory insights if available via search-like RSS
-        const url = `https://news.google.com/rss/search?q=site:kpmg.com+compliance+OR+regulatory&hl=en&gl=US&ceid=US:en`;
+        const parser = createRssParser();
+        const url = `https://news.google.com/rss/search?q=site:kpmg.com+(compliance+OR+regulatory+OR+insurance+OR+AML)+when:30d&hl=en&gl=US&ceid=US:en`;
 
         const feed = await parser.parseURL(url);
         if (!feed.items) return [];
 
-        return feed.items.slice(0, 5).map((item: any): NewsItem | null => {
+        return sortRssItemsByDateDesc(feed.items).slice(0, 5).map((item: any): NewsItem | null => {
             if (!item.title || !item.link) return null;
-            const itemDate = item.isoDate ? new Date(item.isoDate) : new Date();
+            const itemDate = extractItemDate(item);
             return {
                 id: item.guid || item.link,
                 title: item.title,
@@ -285,50 +355,69 @@ const fetchFromKPMG = async (): Promise<NewsItem[]> => {
     }
 };
 
-// Fetcher for FATF (GAFI) Latest Publications
+// Fetcher for FATF (GAFI) Latest Publications (avec repli Google News si bloqué par 403)
 const fetchFromFATF = async (): Promise<NewsItem[]> => {
+    const parser = createRssParser();
     try {
-        const parser = new Parser();
-        const url = `https://www.fatf-gafi.org/en/publications.rss`;
+        const feed = await parser.parseURL(`https://www.fatf-gafi.org/en/publications.rss`);
+        if (feed.items && feed.items.length > 0) {
+            return sortRssItemsByDateDesc(feed.items).slice(0, 10).map((item: any): NewsItem | null => {
+                if (!item.title || !item.link) return null;
+                const itemDate = extractItemDate(item);
+                return {
+                    id: item.guid || item.link,
+                    title: item.title,
+                    date: itemDate.toISOString().split('T')[0],
+                    source: 'FATF',
+                    description: item.contentSnippet || 'Latest publications and guidance from the FATF-GAFI.',
+                    url: item.link,
+                    imageUrl: undefined,
+                    country: 'INTL',
+                };
+            }).filter((item: NewsItem | null): item is NewsItem => item !== null);
+        }
+    } catch {
+        // fatf-gafi.org retourne souvent 403 aux bots : repli automatique Google News GAFI/FATF
+    }
 
-        const feed = await parser.parseURL(url);
+    try {
+        const query = encodeURIComponent('("FATF" OR "GAFI" OR "OFAC sanctions" OR "AMLA") when:14d');
+        const fallbackUrl = `https://news.google.com/rss/search?q=${query}&hl=en&gl=US&ceid=US:en`;
+        const feed = await parser.parseURL(fallbackUrl);
         if (!feed.items) return [];
 
-        return feed.items.slice(0, 10).map((item: any): NewsItem | null => {
+        return sortRssItemsByDateDesc(feed.items).slice(0, 8).map((item: any): NewsItem | null => {
             if (!item.title || !item.link) return null;
-            const itemDate = item.isoDate ? new Date(item.isoDate) : new Date();
+            const itemDate = extractItemDate(item);
             return {
                 id: item.guid || item.link,
                 title: item.title,
                 date: itemDate.toISOString().split('T')[0],
                 source: 'FATF',
-                description: item.contentSnippet || 'Latest publications and guidance from the FATF-GAFI.',
+                description: item.contentSnippet || 'Actualité internationale GAFI / FATF & Sanctions.',
                 url: item.link,
                 imageUrl: undefined,
                 country: 'INTL',
             };
         }).filter((item: NewsItem | null): item is NewsItem => item !== null);
-
     } catch (error) {
-        console.error("[NEWS FLOW] Error fetching from FATF RSS:", error);
+        console.error("[NEWS FLOW] Error fetching FATF fallback:", error);
         return [];
     }
 };
 
 // Fetcher for Juridoc.tn - Publications de conformité réglementaire tunisienne
-// Juridoc.tn is a SPA without a native RSS feed, so we use Google News RSS
-// targeting juridoc.tn content and Tunisian regulatory compliance topics.
 const fetchFromJuridocTN = async (): Promise<NewsItem[]> => {
     try {
-        const parser = new Parser();
+        const parser = createRssParser();
         const results: NewsItem[] = [];
 
         // Query 1: Publications directly mentioning juridoc.tn
-        const query1 = encodeURIComponent('site:juridoc.tn OR (juridoc.tn conformité réglementaire)');
+        const query1 = encodeURIComponent('(site:juridoc.tn OR "juridoc.tn") when:60d');
         const url1 = `https://news.google.com/rss/search?q=${query1}&hl=fr&gl=TN&ceid=TN:fr`;
 
-        // Query 2: Tunisian regulatory compliance publications (JORT, BCT, CGA, AMF Tunisie)
-        const query2 = encodeURIComponent('"conformité réglementaire" Tunisie OR "textes réglementaires" Tunisie OR "JORT" conformité OR "Banque Centrale Tunisie" réglementaire OR "loi tunisienne" conformité OR "décret tunisien" conformité');
+        // Query 2: Tunisian regulatory compliance publications (JORT, CGA, CTAF, INPDP, assurances)
+        const query2 = encodeURIComponent('("JORT" OR "CGA" OR "CTAF" OR "INPDP" OR "conformité réglementaire") Tunisie when:45d');
         const url2 = `https://news.google.com/rss/search?q=${query2}&hl=fr&gl=TN&ceid=TN:fr`;
 
         const [feed1, feed2] = await Promise.allSettled([
@@ -337,29 +426,30 @@ const fetchFromJuridocTN = async (): Promise<NewsItem[]> => {
         ]);
 
         const processItems = (items: any[]): NewsItem[] => {
-            return items.map((item: any): NewsItem | null => {
-                if (!item.title || !item.link) return null;
-                const itemDate = item.isoDate ? new Date(item.isoDate) : new Date();
-                
-                // Determine source dynamically
-                let source: any = 'Google News';
-                if (item.link.includes('juridoc.tn')) source = 'Juridoc.tn';
-                else if (item.link.includes('bct.gov.tn')) source = 'BCT';
-                else if (item.link.includes('iort.gov.tn')) source = 'JORT';
-                else if (item.link.includes('cga.gov.tn')) source = 'CGA';
-                
-                return {
-                    id: item.guid || item.link,
-                    title: item.title,
-                    date: itemDate.toISOString().split('T')[0],
-                    source: source,
-                    description: item.contentSnippet || 'Information réglementaire tunisienne.',
-                    url: item.link,
-                    imageUrl: undefined,
-                    isHighPriority: true,
-                    country: 'TN',
-                };
-            }).filter((item: NewsItem | null): item is NewsItem => item !== null);
+            return sortRssItemsByDateDesc(items)
+                .filter((item: any) => item.title && item.link && !isIrrelevantNoise(item.title, item.contentSnippet || ''))
+                .slice(0, 15)
+                .map((item: any): NewsItem => {
+                    const itemDate = extractItemDate(item);
+                    let source: NewsItem['source'] = 'Google News';
+                    if (item.link.includes('juridoc.tn')) source = 'Juridoc.tn';
+                    else if (item.link.includes('bct.gov.tn')) source = 'BCT';
+                    else if (item.link.includes('iort.gov.tn')) source = 'JORT';
+                    else if (item.link.includes('cga.gov.tn')) source = 'CGA';
+                    else if (item.link.includes('ctaf.gov.tn')) source = 'CTAF';
+
+                    return {
+                        id: item.guid || item.link,
+                        title: item.title,
+                        date: itemDate.toISOString().split('T')[0],
+                        source,
+                        description: item.contentSnippet || 'Information réglementaire tunisienne.',
+                        url: item.link,
+                        imageUrl: undefined,
+                        isHighPriority: true,
+                        country: 'TN',
+                    };
+                });
         };
 
         if (feed1.status === 'fulfilled' && feed1.value.items) {
@@ -378,49 +468,43 @@ const fetchFromJuridocTN = async (): Promise<NewsItem[]> => {
     }
 };
 
-// Fetcher for Arabic News (specifically for Tunisia compliance)
+// Fetcher for Arabic News (specifically for Tunisia compliance & insurance)
 const fetchFromArabicNews = async (): Promise<NewsItem[]> => {
     try {
-        const parser = new Parser();
+        const parser = createRssParser();
         const keywords = [
-            'الامتثال', // Compliance
-            'الهيئة العامة للتأمين', // CGA
-            'البنك المركزي التونسي', // BCT
-            'لجنة التحاليل المالية', // CTAF
-            'مجلس السوق المالية', // CMF
-            'هيئة حماية المعطيات الشخصية', // INPDP
-            'الرائد الرسمي تونس', // JORT
-            'مكافحة غسل الأموال', // AML
-            'تمويل الإرهاب', // CFT
-            'قانون المالية تونس', // Financial Law
-            'شفافية المعاملات المالية', // Financial Transparency
-            'حماية المعطيات الشخصية', // Data Protection
-            'معايير بازل', // Basel Standards
-            'المعايير الدولية للتقارير المالية' // IFRS
+            '"الهيئة العامة للتأمين"', // CGA
+            '"لجنة التحاليل المالية"', // CTAF
+            '"الرائد الرسمي" تونس', // JORT
+            '"هيئة حماية المعطيات الشخصية"', // INPDP
+            '"مكافحة غسل الأموال" تونس', // AML
+            '"شركات التأمين" تونس', // Insurance companies Tunisia
+            '"الامتثال" تأمين تونس', // Compliance insurance Tunisia
         ];
-        
-        const query = encodeURIComponent(`(${keywords.join(') OR (')})`);
+
+        const query = encodeURIComponent(`(${keywords.join(' OR ')}) when:30d`);
         const url = `https://news.google.com/rss/search?q=${query}&hl=ar&gl=TN&ceid=TN:ar`;
 
         const feed = await parser.parseURL(url);
         if (!feed.items) return [];
 
-        return feed.items.slice(0, 15).map((item: any): NewsItem | null => {
-            if (!item.title || !item.link) return null;
-            const itemDate = item.isoDate ? new Date(item.isoDate) : new Date();
-            
-            return {
-                id: item.guid || item.link,
-                title: item.title,
-                date: itemDate.toISOString().split('T')[0],
-                source: 'Autre', // Arabic news source
-                description: item.contentSnippet || 'أخبار الامتثال والتنظيم في تونس.',
-                url: item.link,
-                imageUrl: undefined,
-                isHighPriority: true, // Any Arabic result for these queries is high priority local news
-                country: 'TN',
-            };
-        }).filter((item: NewsItem | null): item is NewsItem => item !== null);
+        return sortRssItemsByDateDesc(feed.items)
+            .filter((item: any) => item.title && item.link && !isIrrelevantNoise(item.title, item.contentSnippet || ''))
+            .slice(0, 12)
+            .map((item: any): NewsItem => {
+                const itemDate = extractItemDate(item);
+                return {
+                    id: item.guid || item.link,
+                    title: item.title,
+                    date: itemDate.toISOString().split('T')[0],
+                    source: 'Autre',
+                    description: item.contentSnippet || 'أخبار الامتثال والتنظيم في تونس.',
+                    url: item.link,
+                    imageUrl: undefined,
+                    isHighPriority: true,
+                    country: 'TN',
+                };
+            });
 
     } catch (error) {
         console.error("[NEWS FLOW] Error fetching from Arabic News:", error);
@@ -569,25 +653,48 @@ function detectRegulatoryFlash(title: string, description: string, source: strin
     return { isFlash: false };
 }
 
-async function fetchComplianceNewsFlow(): Promise<ComplianceNewsOutput> {
-    const allNewsPromises = [
-        fetchFromNewsAPI(),
-        fetchFromGNews(),
-        fetchFromMarketAux(),
-        fetchFromGoogleNewsRSS(),
-        fetchFromAMLIntelligence(),
-        fetchFromComplyAdvantage(),
-        fetchFromKPMG(),
-        fetchFromFATF(),
-        fetchFromJuridocTN(),
-        fetchFromArabicNews(),
+async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
+    items: ComplianceNewsOutput;
+    diagnostics: NewsFeedDiagnostics;
+}> {
+    const sourceFetchers: { name: string; fn: () => Promise<NewsItem[]> }[] = [
+        { name: 'Google News TN', fn: fetchFromGoogleNewsRSS },
+        { name: 'Juridoc / JORT', fn: fetchFromJuridocTN },
+        { name: 'Presse Arabe TN', fn: fetchFromArabicNews },
+        { name: 'ComplyAdvantage', fn: fetchFromComplyAdvantage },
+        { name: 'GAFI / FATF', fn: fetchFromFATF },
+        { name: 'AML Intelligence', fn: fetchFromAMLIntelligence },
+        { name: 'KPMG', fn: fetchFromKPMG },
+        { name: 'NewsAPI', fn: fetchFromNewsAPI },
+        { name: 'GNews', fn: fetchFromGNews },
+        { name: 'MarketAux', fn: fetchFromMarketAux },
     ];
-    const results = await Promise.allSettled(allNewsPromises);
+
+    const results = await Promise.allSettled(sourceFetchers.map((s) => s.fn()));
 
     let allNews: NewsItem[] = [];
-    results.forEach((result) => {
+    const sourceDiagnostics: NewsSourceDiagnostic[] = [];
+
+    results.forEach((result, idx) => {
+        const sourceName = sourceFetchers[idx].name;
         if (result.status === 'fulfilled' && Array.isArray(result.value)) {
-            allNews.push(...result.value);
+            const items = result.value;
+            allNews.push(...items);
+            const latestDate = items.length > 0
+                ? items.map(i => i.date).sort().reverse()[0]
+                : undefined;
+            sourceDiagnostics.push({
+                name: sourceName,
+                status: items.length > 0 ? 'ok' : 'empty',
+                count: items.length,
+                latestDate,
+            });
+        } else {
+            sourceDiagnostics.push({
+                name: sourceName,
+                status: 'error',
+                count: 0,
+            });
         }
     });
 
@@ -609,74 +716,98 @@ async function fetchComplianceNewsFlow(): Promise<ComplianceNewsOutput> {
         'assurance tunisie', 'assurances tunisie', 'banque centrale de tunisie', 'الامتثال', 'التأمين', 'المركزي', 'تونس'
     ];
 
+    const nowMs = Date.now();
+    const recentFlashWindowMs = 35 * 24 * 60 * 60 * 1000;
+
     const scoredNews = uniqueNews.map(item => {
-        let score = new Date(item.date).getTime();
+        const itemMs = new Date(item.date).getTime();
+        let score = Number.isNaN(itemMs) ? nowMs : itemMs;
         const content = (item.title + " " + (item.description || '')).toLowerCase();
         let isTunisiaRelated = item.isHighPriority || item.country === 'TN';
-        
+
         tunisiaKeywords.forEach(kw => {
             if (content.includes(kw.toLowerCase())) {
                 isTunisiaRelated = true;
             }
         });
 
-        if (item.source === 'Juridoc.tn' || item.source === 'CGA' || item.source === 'JORT' || item.source === 'BCT') {
+        if (item.source === 'Juridoc.tn' || item.source === 'CGA' || item.source === 'JORT' || item.source === 'BCT' || item.source === 'CTAF') {
             isTunisiaRelated = true;
         }
 
         const flash = detectRegulatoryFlash(item.title, item.description || '', item.source);
         if (flash.isFlash) {
             isTunisiaRelated = true;
-            score += (24 * 60 * 60 * 1000 * 90); // Boost maximal pour les Flash officiels
+            score += (24 * 60 * 60 * 1000 * 90);
         }
 
         const country = isTunisiaRelated ? 'TN' : (item.country || 'INTL');
-        return { 
-            ...item, 
-            score, 
-            isHighPriority: isTunisiaRelated, 
+        return {
+            ...item,
+            score,
+            isHighPriority: isTunisiaRelated,
             country,
             isFlash: flash.isFlash,
             flashType: flash.flashType
         };
     });
 
-    // 1. FLASH RÉGLEMENTAIRE TUNISIE (JORT / CGA / BCT / CTAF) en tête absolue
-    // 2. PRIORISATION DES INFOS TUNISIE (Focus Tunisie)
-    // 3. Classement chronologique décroissant au sein de chaque groupe
-    scoredNews.sort((a, b) => {
-        const flashA = a.isFlash ? 1 : 0;
-        const flashB = b.isFlash ? 1 : 0;
-        if (flashB !== flashA) {
-            return flashB - flashA; // Flash JORT/CGA en tout premier !
-        }
-        const priorityA = a.isHighPriority ? 1 : 0;
-        const priorityB = b.isHighPriority ? 1 : 0;
-        if (priorityB !== priorityA) {
-            return priorityB - priorityA; // Tunisie ensuite !
-        }
-        const dateA = new Date(a.date).getTime();
-        const dateB = new Date(b.date).getTime();
-        return dateB - dateA;
-    });
-
     // RÈGLE : Dès qu'un texte concerne seulement les banques, NE PAS L'AFFICHER.
     // Mais si ça concerne la BCT pour les assurances (ou les assurances en général), l'afficher !
     const displayableNews = scoredNews.filter(item => !isPureBankingOnly(item));
 
+    // Séparer Tunisie et International pour garantir la fraîcheur ET la présence des deux volets
+    const sortChronoWithRecentFlash = (a: NewsItem, b: NewsItem) => {
+        const dateA = new Date(a.date).getTime() || 0;
+        const dateB = new Date(b.date).getTime() || 0;
+        const recentFlashA = a.isFlash && (nowMs - dateA) <= recentFlashWindowMs ? 1 : 0;
+        const recentFlashB = b.isFlash && (nowMs - dateB) <= recentFlashWindowMs ? 1 : 0;
+        if (recentFlashB !== recentFlashA) {
+            return recentFlashB - recentFlashA;
+        }
+        return dateB - dateA;
+    };
+
+    const tunisiaItems = displayableNews
+        .filter(item => item.isHighPriority || item.country === 'TN')
+        .sort(sortChronoWithRecentFlash)
+        .slice(0, 25);
+
+    const intlItems = displayableNews
+        .filter(item => !item.isHighPriority && item.country !== 'TN')
+        .sort(sortChronoWithRecentFlash)
+        .slice(0, 15);
+
+    // Priorité Tunisie puis International dans la liste globale ("Tous")
+    const candidates = [...tunisiaItems, ...intlItems];
+
     // Traduction automatique vers le français pour les articles en anglais ou en arabe
-    const candidates = displayableNews.slice(0, 35);
     const translatedResults = await Promise.allSettled(candidates.map(translateNewsItem));
     const finalizedNews: NewsItem[] = translatedResults.map((res, index) => {
         if (res.status === 'fulfilled') return res.value;
         return candidates[index];
     });
 
-    return ComplianceNewsOutputSchema.parse(finalizedNews);
+    const parsedItems = ComplianceNewsOutputSchema.parse(finalizedNews);
+
+    const diagnostics: NewsFeedDiagnostics = {
+        fetchedAt: new Date().toISOString(),
+        totalFetched: parsedItems.length,
+        tunisiaCount: parsedItems.filter(i => i.isHighPriority || i.country === 'TN').length,
+        intlCount: parsedItems.filter(i => !i.isHighPriority && i.country !== 'TN').length,
+        sources: sourceDiagnostics,
+    };
+
+    return { items: parsedItems, diagnostics };
 }
 
 async function callGroqChatCompletion(prompt: string): Promise<string> {
-    const apiKey = process.env.GROQ_API_KEY || process.env.GROQ_KEY || process.env.NEXT_PUBLIC_GROQ_API_KEY;
+    const apiKey =
+        process.env.GROQ_API_KEY ||
+        process.env.GROQ_KEY ||
+        process.env.GROQ_APIKEY ||
+        process.env.GROQ_TOKEN ||
+        process.env.NEXT_PUBLIC_GROQ_API_KEY;
     if (!apiKey) {
         console.error('[AI] Missing GROQ_API_KEY');
         return 'L\'assistant IA est temporairement indisponible (Clé API manquante).';
@@ -694,13 +825,13 @@ async function callGroqChatCompletion(prompt: string): Promise<string> {
             body: JSON.stringify({
                 model,
                 messages: [
-                    { 
-                        role: 'system', 
+                    {
+                        role: 'system',
                         content: `Tu es un assistant expert en conformité GRC et LCB-FT tunisienne et internationale. 
                         Ta mission est de fournir des briefings stratégiques basés sur les actualités mondiales en les interprétant à travers le prisme de la réglementation locale.
                         
                         BASE DE CONNAISSANCE RÉGLEMENTAIRE (RÉFÉRENCE) :
-                        ${LEGAL_KNOWLEDGE_BASE}` 
+                        ${LEGAL_KNOWLEDGE_BASE}`
                     },
                     { role: 'user', content: prompt },
                 ],
@@ -714,8 +845,11 @@ async function callGroqChatCompletion(prompt: string): Promise<string> {
         }
 
         const data: any = await res.json();
-        const content: string | undefined = data?.choices?.[0]?.message?.content;
-        return content ?? 'Impossible de générer la synthèse.';
+        let content: string | undefined = data?.choices?.[0]?.message?.content;
+        if (content) {
+            content = content.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+        }
+        return content || 'Impossible de générer la synthèse.';
     } catch (err) {
         console.error('[AI] Groq request failed', err);
         return 'Erreur de connexion au moteur IA.';

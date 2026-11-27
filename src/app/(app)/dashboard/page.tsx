@@ -65,7 +65,7 @@ export default function DashboardPage() {
     66: { label: 'En cours', short: '66%', color: 'text-orange-600', bg: 'bg-orange-50 dark:bg-orange-900/30', border: 'border-orange-200 dark:border-orange-800' },
     100: { label: 'Réalisé', short: '100%', color: 'text-emerald-600', bg: 'bg-emerald-50 dark:bg-emerald-900/30', border: 'border-emerald-200 dark:border-emerald-800' },
   };
-  const { news, loading: newsLoading, refetchNews, dismissNewsItem } = useNews();
+  const { news, loading: newsLoading, diagnostics, refetchNews, dismissNewsItem } = useNews();
   const { events: timelineEvents, toggleValidation, prolongEvent, validateWithEvidence } = useTimeline();
   const { user } = useUser();
   const [isLoading, setIsLoading] = React.useState(true);
@@ -181,6 +181,8 @@ export default function DashboardPage() {
     }
   };
 
+  const { toast } = useToast();
+
   const handleConvertFlashToAlert = async (item: any) => {
     try {
       await createAlertFromNewsItem(item);
@@ -197,7 +199,23 @@ export default function DashboardPage() {
       });
     }
   };
-  const { toast } = useToast();
+
+  const handleRefreshNews = async () => {
+    const diag = await refetchNews();
+    if (diag) {
+      const activeSources = diag.sources.filter(s => s.status === 'ok').length;
+      toast({
+        title: "✅ Intelligence Flux actualisé",
+        description: `${diag.totalFetched} actualités chargées (${diag.tunisiaCount} Tunisie • ${diag.intlCount} Intl) depuis ${activeSources} source(s) active(s).`,
+      });
+    } else {
+      toast({
+        title: "⚠️ Actualisation partielle",
+        description: "Impossible de joindre les flux distants pour le moment.",
+        variant: "destructive",
+      });
+    }
+  };
   const [isClient, setIsClient] = React.useState(false);
 
   const [regtoolsHistory, setRegtoolsHistory] = React.useState<any[]>([]);
@@ -2552,8 +2570,17 @@ export default function DashboardPage() {
                         <div className="p-2 bg-primary/10 rounded-lg">
                           <Newspaper className="h-4 w-4 text-primary" />
                         </div>
-                        <CardTitle className="text-[11px] font-black uppercase tracking-[0.1em] text-slate-800 dark:text-slate-200">
+                        <CardTitle className="text-[11px] font-black uppercase tracking-[0.1em] text-slate-800 dark:text-slate-200 flex items-center gap-2">
                           Intelligence Flux
+                          {diagnostics?.fetchedAt && (
+                            <span
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[8px] font-extrabold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 tracking-normal normal-case"
+                              title={`Dernière synchronisation en direct : ${format(parseISO(diagnostics.fetchedAt), 'dd MMM yyyy à HH:mm', { locale: fr })} (${diagnostics.sources.filter(s => s.status === 'ok').length} sources actives)`}
+                            >
+                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                              LIVE {format(parseISO(diagnostics.fetchedAt), 'HH:mm')}
+                            </span>
+                          )}
                         </CardTitle>
                       </div>
                       <div className="flex items-center gap-1">
@@ -2574,8 +2601,8 @@ export default function DashboardPage() {
                           variant="ghost"
                           size="icon"
                           className="h-8 w-8 hover:bg-primary/10 text-primary transition-all active:scale-95"
-                          onClick={(e) => { e.stopPropagation(); refetchNews(); }}
-                          title="Actualiser le flux"
+                          onClick={(e) => { e.stopPropagation(); handleRefreshNews(); }}
+                          title="Actualiser le flux en direct"
                         >
                           <RefreshCw className={`h-4 w-4 ${newsLoading ? 'animate-spin' : 'group-hover/card:rotate-180 transition-transform duration-500'}`} />
                         </Button>
@@ -2797,6 +2824,16 @@ export default function DashboardPage() {
                     <Button
                       variant="outline"
                       size="sm"
+                      onClick={handleRefreshNews}
+                      disabled={newsLoading}
+                      className="rounded-xl text-xs font-bold gap-2 border-slate-200 dark:border-slate-700"
+                    >
+                      <RefreshCw className={cn("h-3.5 w-3.5", newsLoading && "animate-spin")} />
+                      Actualiser
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
                       onClick={() => { setIsNewsModalOpen(false); router.push('/regulatory-watch'); }}
                       className="rounded-xl text-xs font-bold gap-2 text-primary border-primary/20 hover:bg-primary/5"
                     >
@@ -2805,6 +2842,33 @@ export default function DashboardPage() {
                     </Button>
                   </div>
                 </div>
+
+                {/* État de santé des sources en direct */}
+                {diagnostics && (
+                  <div className="p-2.5 rounded-xl bg-slate-50/80 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-1.5 text-[10px]">
+                    <span className="font-black uppercase tracking-wider text-slate-500 mr-1 flex items-center gap-1">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                      Sources ({format(parseISO(diagnostics.fetchedAt), 'HH:mm:ss')}) :
+                    </span>
+                    {diagnostics.sources.map((src) => (
+                      <span
+                        key={src.name}
+                        className={cn(
+                          "px-2 py-0.5 rounded-md font-semibold border inline-flex items-center gap-1",
+                          src.status === 'ok'
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60"
+                            : src.status === 'empty'
+                              ? "bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-800/60 dark:text-slate-400 dark:border-slate-700"
+                              : "bg-rose-50 text-rose-600 border-rose-200 dark:bg-rose-950/40 dark:text-rose-400 dark:border-rose-800/60"
+                        )}
+                        title={src.latestDate ? `Dernier article : ${src.latestDate}` : 'Aucun article retourné ou clé non configurée'}
+                      >
+                        <span>{src.name}</span>
+                        <span className="font-black">({src.count})</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
 
                 {/* Barre de recherche et filtres de la modal */}
                 <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
