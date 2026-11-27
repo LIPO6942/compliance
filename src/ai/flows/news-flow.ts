@@ -63,32 +63,65 @@ function decodeHtmlEntities(input: string): string {
         .trim();
 }
 
-function parseFrenchDateToIso(input?: string): string {
-    if (!input) return new Date().toISOString().split('T')[0];
+function parseFrenchDateToIso(input?: string): string | null {
+    if (!input) return null;
     const clean = input.trim();
+    const candidates: { iso: string; ts: number }[] = [];
 
-    // Format DD/MM/YYYY
-    const slashMatch = clean.match(/(\d{2})\/(\d{2})\/(\d{4})/);
-    if (slashMatch) {
-        return `${slashMatch[3]}-${slashMatch[2]}-${slashMatch[1]}`;
+    // 1. Format DD/MM/YYYY ou DD-MM-YYYY (collecter toutes les dates et prendre la plus récente)
+    const slashMatches = clean.matchAll(/(\d{2})[\/\-](\d{2})[\/\-](20\d{2})/g);
+    for (const m of slashMatches) {
+        const day = Number(m[1]);
+        const month = Number(m[2]);
+        const year = Number(m[3]);
+        if (day >= 1 && day <= 31 && month >= 1 && month <= 12) {
+            const iso = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+            candidates.push({ iso, ts: new Date(iso).getTime() });
+        }
     }
 
-    // Format français littéral (ex: "04 Novembre 2026", "décembre 2025", "11 Novembre 2022")
+    // 2. Format français littéral (ex: "04 Novembre 2026", "décembre 2025", "11 Novembre 2022")
     const months: Record<string, string> = {
         janvier: '01', janv: '01', février: '02', fevrier: '02', févr: '02', fevr: '02',
         mars: '03', avril: '04', mai: '05', juin: '06', juillet: '07', juil: '07',
         août: '08', aout: '08', septembre: '09', sept: '09', octobre: '10', oct: '10',
         novembre: '11', nov: '11', décembre: '12', decembre: '12', déc: '12', dec: '12',
     };
-    const literalMatch = clean.toLowerCase().match(/(?:(\d{1,2})\s+)?(janvier|janv|février|fevrier|févr|fevr|mars|avril|mai|juin|juillet|juil|août|aout|septembre|sept|octobre|oct|novembre|nov|décembre|decembre|déc|dec)\s+(20\d{2})/);
-    if (literalMatch) {
-        const day = (literalMatch[1] || '01').padStart(2, '0');
-        const month = months[literalMatch[2]] || '01';
-        const year = literalMatch[3];
-        return `${year}-${month}-${day}`;
+    const literalMatches = clean.toLowerCase().matchAll(/(?:(\d{1,2})\s+)?(janvier|janv|février|fevrier|févr|fevr|mars|avril|mai|juin|juillet|juil|août|aout|septembre|sept|octobre|oct|novembre|nov|décembre|decembre|déc|dec)\s+(20\d{2})/g);
+    for (const m of literalMatches) {
+        const day = (m[1] || '01').padStart(2, '0');
+        const month = months[m[2]] || '01';
+        const year = m[3];
+        const iso = `${year}-${month}-${day}`;
+        candidates.push({ iso, ts: new Date(iso).getTime() });
     }
 
-    return new Date().toISOString().split('T')[0];
+    if (candidates.length > 0) {
+        candidates.sort((a, b) => b.ts - a.ts);
+        return candidates[0].iso;
+    }
+
+    return null;
+}
+
+function extractArchiveDocumentDate(title: string, urlOrFilename: string = '', fallbackIso: string = '2024-01-01'): string {
+    const exact = parseFrenchDateToIso(title) || parseFrenchDateToIso(urlOrFilename);
+    if (exact) return exact;
+
+    // Recherche d'année explicite (ex: "n°01/2024", "n°2025/254", "2022-2024", "Loi n°2015-26")
+    const combined = `${title} ${urlOrFilename}`;
+    const currentYear = new Date().getFullYear();
+    const yearMatches = Array.from(combined.matchAll(/\b(20[0-2]\d)\b/g))
+        .map(m => Number(m[1]))
+        .filter(y => y >= 2000 && y <= currentYear);
+
+    if (yearMatches.length > 0) {
+        const latestYear = Math.max(...yearMatches);
+        return `${latestYear}-01-01`;
+    }
+
+    // Jamais la date d'aujourd'hui pour un document d'archive sans date !
+    return fallbackIso;
 }
 
 function isJortText(title: string, description: string = '', source?: string): boolean {
@@ -165,6 +198,8 @@ const ComplianceNewsOutputSchema = z.array(
         flashType: z.string().optional(),
         translatedTitle: z.string().optional(),
         sector: z.string().optional(),
+        openAccessUrl: z.string().url().optional(),
+        openAccessLabel: z.string().optional(),
     })
 ).describe("Une liste d'articles d'actualité sur la conformité.");
 
@@ -548,7 +583,8 @@ function parseJuridocAjaxCards(html: string): ParsedJuridocCard[] {
 
         const title = decodeHtmlEntities(titleMatch?.[1] || '');
         const description = decodeHtmlEntities(descMatch?.[1] || '');
-        const date = parseFrenchDateToIso(decodeHtmlEntities(dateMatch?.[1] || ''));
+        const rawDateText = decodeHtmlEntities(dateMatch?.[1] || '');
+        const date = parseFrenchDateToIso(rawDateText) || extractArchiveDocumentDate(title, description, '2025-01-01');
         const reference = decodeHtmlEntities(refMatch?.[1] || '');
 
         if (title && relUrl) {
@@ -726,37 +762,52 @@ const fetchFromJortDirect = async (): Promise<NewsItem[]> => {
     }
 };
 
-// 3. Source directe CGA Officiel (cga.gov.tn — Règlements, Avenants & LBA/FT/P)
-const fetchFromCgaDirect = async (): Promise<NewsItem[]> => {
+// Index global temporaire par requête des PDF officiels gratuits (CGA / CTAF) pour le recoupement avec Juridoc.tn
+interface OfficialFreeDocRef {
+    title: string;
+    url: string;
+    portal: 'CGA' | 'CTAF';
+}
+
+async function fetchCgaDirectDocs(): Promise<{ items: NewsItem[]; freeRefs: OfficialFreeDocRef[] }> {
     const pages = [
         { url: 'https://www.cga.gov.tn/index.php?L=0&id=33', label: 'Règlement CGA' },
         { url: 'https://www.cga.gov.tn/index.php?L=0&id=222', label: 'CGA LBA/FT/P' },
     ];
 
     try {
-        const responses = await Promise.allSettled(
-            pages.map(async (p) => {
-                const res = await fetch(p.url, {
-                    headers: { 'User-Agent': JURIDOC_AJAX_HEADERS['User-Agent'] },
-                    cache: 'no-store',
-                    signal: AbortSignal.timeout(7000),
-                });
-                if (!res.ok) return { label: p.label, html: '' };
-                return { label: p.label, html: await res.text() };
-            })
-        );
+        const [pagesRes, homeRes] = await Promise.all([
+            Promise.allSettled(
+                pages.map(async (p) => {
+                    const res = await fetch(p.url, {
+                        headers: { 'User-Agent': JURIDOC_AJAX_HEADERS['User-Agent'] },
+                        cache: 'no-store',
+                        signal: AbortSignal.timeout(7000),
+                    });
+                    if (!res.ok) return { label: p.label, html: '' };
+                    return { label: p.label, html: await res.text() };
+                })
+            ),
+            fetch('https://www.cga.gov.tn/index.php?L=0', {
+                headers: { 'User-Agent': JURIDOC_AJAX_HEADERS['User-Agent'] },
+                cache: 'no-store',
+                signal: AbortSignal.timeout(7000),
+            }).then(r => (r.ok ? r.text() : '')).catch(() => ''),
+        ]);
 
         const seenUrls = new Set<string>();
+        const freeRefs: OfficialFreeDocRef[] = [];
         const items: NewsItem[] = [];
+        const nowMs = Date.now();
+        const flashWindowMs = 60 * 24 * 60 * 60 * 1000;
 
-        for (const r of responses) {
+        for (const r of pagesRes) {
             if (r.status !== 'fulfilled' || !r.value.html) continue;
             const { html, label } = r.value;
             const linkRegex = /<a[^>]*href="(fileadmin\/[^"]*?\.pdf)"[^>]*>([\s\S]*?)<\/a>/gi;
             let m: RegExpExecArray | null;
-            let countOnPage = 0;
 
-            while ((m = linkRegex.exec(html)) !== null && countOnPage < 6) {
+            while ((m = linkRegex.exec(html)) !== null) {
                 const relPdf = m[1].trim();
                 const fullUrl = `https://www.cga.gov.tn/${relPdf}`;
                 const rawTitle = decodeHtmlEntities(m[2]);
@@ -765,33 +816,216 @@ const fetchFromCgaDirect = async (): Promise<NewsItem[]> => {
                     continue;
                 }
                 seenUrls.add(fullUrl);
-                countOnPage++;
+                freeRefs.push({ title: rawTitle, url: fullUrl, portal: 'CGA' });
 
-                const isoDate = parseFrenchDateToIso(rawTitle);
+                const isoDate = extractArchiveDocumentDate(rawTitle, relPdf, '2024-01-01');
+                const dateMs = new Date(isoDate).getTime();
+
+                // N'afficher dans le flux d'actualités que les documents CGA récents (>= fin 2025) avec leur VRAIE date !
+                if (Number.isNaN(dateMs) || isoDate < '2025-11-01') {
+                    continue;
+                }
+
+                const isRecentFlash = (nowMs - dateMs) <= flashWindowMs;
                 items.push({
                     id: fullUrl,
                     title: rawTitle,
                     date: isoDate,
                     source: 'CGA',
-                    description: `${label} — Document officiel publié par le Comité Général des Assurances (Tunisie).`,
+                    description: `${label} — Document officiel en accès libre publié par le Comité Général des Assurances (Tunisie).`,
                     url: fullUrl,
                     isHighPriority: true,
                     country: 'TN',
                     sector: 'assurance',
-                    isFlash: true,
-                    flashType: 'CGA',
+                    isFlash: isRecentFlash,
+                    flashType: isRecentFlash ? 'CGA' : undefined,
+                });
+            }
+        }
+
+        // Actualités récentes de la page d'accueil CGA (hors concours/visites protocolaires si besoin, mais dates exactes)
+        if (homeRes) {
+            const sliderRegex = /<div class="lof-item">[\s\S]*?<h3 class="lof-title"[^>]*><a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a><\/h3>\s*([\s\S]*?)<a[^>]*class="readmore"/gi;
+            let sm: RegExpExecArray | null;
+            while ((sm = sliderRegex.exec(homeRes)) !== null) {
+                const relHref = decodeHtmlEntities(sm[1]).replace(/&amp;/g, '&');
+                const dateTitle = decodeHtmlEntities(sm[2]);
+                const summary = decodeHtmlEntities(sm[3]);
+                const fullUrl = relHref.startsWith('http') ? relHref : `https://www.cga.gov.tn/${relHref}`;
+                if (!summary || seenUrls.has(fullUrl)) continue;
+                const parsedDate = parseFrenchDateToIso(dateTitle);
+                if (!parsedDate || parsedDate < '2026-01-01') continue;
+
+                seenUrls.add(fullUrl);
+                const isRecentFlash = (nowMs - new Date(parsedDate).getTime()) <= flashWindowMs && /r[eè]glement|avenant|circulaire|lcb-ft|agr[eé]ment|portail|assurance/i.test(summary);
+                items.push({
+                    id: fullUrl,
+                    title: summary,
+                    date: parsedDate,
+                    source: 'CGA',
+                    description: `Communiqué officiel CGA (${dateTitle}) — Comité Général des Assurances.`,
+                    url: fullUrl,
+                    isHighPriority: true,
+                    country: 'TN',
+                    sector: 'assurance',
+                    isFlash: isRecentFlash,
+                    flashType: isRecentFlash ? 'CGA' : undefined,
                 });
             }
         }
 
         items.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-        console.log(`[NEWS FLOW] CGA Officiel: ${items.length} textes extraits.`);
-        return items.slice(0, 8);
+        console.log(`[NEWS FLOW] CGA Officiel: ${items.length} textes récents, ${freeRefs.length} PDF gratuits indexés.`);
+        return { items: items.slice(0, 8), freeRefs };
     } catch (error) {
-        console.error("[NEWS FLOW] Error in fetchFromCgaDirect:", error);
-        return [];
+        console.error("[NEWS FLOW] Error in fetchCgaDirectDocs:", error);
+        return { items: [], freeRefs: [] };
     }
 };
+
+// 4. Source directe CTAF Officiel (ctaf.gov.tn — Signalements & Lignes directrices gratuits)
+async function fetchCtafDirectDocs(): Promise<{ items: NewsItem[]; freeRefs: OfficialFreeDocRef[] }> {
+    try {
+        const res = await fetch('https://www.ctaf.gov.tn/', {
+            headers: { 'User-Agent': JURIDOC_AJAX_HEADERS['User-Agent'] },
+            cache: 'no-store',
+            signal: AbortSignal.timeout(7000),
+        });
+        if (!res.ok) return { items: [], freeRefs: [] };
+        const html = await res.text();
+
+        const seenUrls = new Set<string>();
+        const freeRefs: OfficialFreeDocRef[] = [];
+        const items: NewsItem[] = [];
+        const nowMs = Date.now();
+        const flashWindowMs = 60 * 24 * 60 * 60 * 1000;
+
+        // Extraire le libellé contextuel précédant chaque lien PDF sur ctaf.gov.tn
+        const linkRegex = /([^<>]{10,240})<a[^>]*href="(data\/uploads\/pdf\/[^"]+\.pdf)"[^>]*>([\s\S]*?)<\/a>/gi;
+        let m: RegExpExecArray | null;
+        while ((m = linkRegex.exec(html)) !== null) {
+            const contextTitle = decodeHtmlEntities(m[1]).replace(/[\r\n]+/g, ' ').trim();
+            const relPdf = m[2].trim();
+            const langLabel = decodeHtmlEntities(m[3]);
+            const fullUrl = `https://www.ctaf.gov.tn/${relPdf}`;
+
+            if (!contextTitle || contextTitle.length < 12 || seenUrls.has(fullUrl)) continue;
+            seenUrls.add(fullUrl);
+            freeRefs.push({ title: `${contextTitle} ${langLabel}`.trim(), url: fullUrl, portal: 'CTAF' });
+
+            const isoDate = extractArchiveDocumentDate(contextTitle, relPdf, '2024-01-01');
+            const dateMs = new Date(isoDate).getTime();
+
+            // Garder uniquement les publications CTAF récentes (>= 2026) et non strictement limitées aux banques
+            if (Number.isNaN(dateMs) || isoDate < '2026-01-01') continue;
+
+            items.push({
+                id: fullUrl,
+                title: `${contextTitle}${langLabel ? ` ${langLabel}` : ''}`,
+                date: isoDate,
+                source: 'CTAF',
+                description: `Document officiel en accès libre publié par la CTAF (Commission Tunisienne des Analyses Financières).`,
+                url: fullUrl,
+                isHighPriority: true,
+                country: 'TN',
+                sector: 'assurance', // LCB-FT applicable aux professions financières & assurances
+                isFlash: (nowMs - dateMs) <= flashWindowMs,
+                flashType: (nowMs - dateMs) <= flashWindowMs ? 'CTAF' : undefined,
+            });
+        }
+
+        return { items: items.slice(0, 5), freeRefs };
+    } catch (error) {
+        console.warn("[NEWS FLOW] Error in fetchCtafDirectDocs:", error);
+        return { items: [], freeRefs: [] };
+    }
+}
+
+function enrichWithOpenAccessSource(item: NewsItem, freeDocs: OfficialFreeDocRef[]): NewsItem {
+    if (!item.url || !item.url.includes('juridoc.tn')) {
+        return item;
+    }
+
+    const titleLower = `${item.title} ${item.description || ''}`.toLowerCase();
+
+    // 1. Correspondance directe avec un PDF gratuit officiel du CGA ou de la CTAF
+    const extractRefTokens = (s: string) =>
+        s.toLowerCase()
+            .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+            .replace(/[^a-z0-9]+/g, ' ')
+            .trim()
+            .split(/\s+/)
+            .filter(t => t.length >= 3 || /^\d{2}$/.test(t));
+
+    const itemTokens = new Set(extractRefTokens(item.title));
+    let bestDoc: OfficialFreeDocRef | null = null;
+    let bestScore = 0;
+
+    for (const doc of freeDocs) {
+        const docTokens = extractRefTokens(doc.title);
+        const common = docTokens.filter(t => itemTokens.has(t));
+        // Exiger un fort recouvrement (au moins 4 mots-clés significatifs ou un numéro + année concordants)
+        const ratio = common.length / Math.max(4, Math.min(itemTokens.size, docTokens.length));
+        if (common.length >= 4 && ratio > 0.35 && common.length > bestScore) {
+            bestScore = common.length;
+            bestDoc = doc;
+        }
+    }
+
+    if (bestDoc) {
+        return {
+            ...item,
+            openAccessUrl: bestDoc.url,
+            openAccessLabel: `PDF gratuit (${bestDoc.portal})`,
+        };
+    }
+
+    // 2. Orientation directe vers les portails institutionnels gratuits sans abonnement
+    if (/cnlct|liste nationale|infractions terroristes/i.test(titleLower)) {
+        return {
+            ...item,
+            openAccessUrl: 'https://www.cnlct.tn/?page_id=2559',
+            openAccessLabel: 'Accès libre (CNLCT.tn)',
+        };
+    }
+    if (/gel des avoirs|gel de biens|gel d[’']avoirs|sanctions financi[eè]res|commission nationale de lutte contre le terrorisme/i.test(titleLower)) {
+        return {
+            ...item,
+            openAccessUrl: 'https://www.cnlct.tn/?page_id=1040',
+            openAccessLabel: 'Accès libre (CNLCT.tn)',
+        };
+    }
+    if (/ctaf|d[eé]claration des op[eé]rations suspectes/i.test(titleLower)) {
+        return {
+            ...item,
+            openAccessUrl: 'https://www.ctaf.gov.tn/',
+            openAccessLabel: 'Accès libre (CTAF.gov.tn)',
+        };
+    }
+    if (/comit[eé] g[eé]n[eé]ral des assurances|cga|avenant au r[eè]glement|r[eè]glement n[°o]/i.test(titleLower)) {
+        return {
+            ...item,
+            openAccessUrl: 'https://www.cga.gov.tn/index.php?L=0&id=33',
+            openAccessLabel: 'Accès libre (CGA.gov.tn)',
+        };
+    }
+    if (/code des assurances/i.test(titleLower)) {
+        return {
+            ...item,
+            openAccessUrl: 'https://www.cga.gov.tn/index.php?L=0&id=28',
+            openAccessLabel: 'Texte complet (CGA / FTUSA)',
+        };
+    }
+
+    // 3. Recherche ciblée multi-portails publics + PDF pour les textes JORT/Lois/Décrets
+    const cleanQueryTitle = item.title.replace(/— Conformité \/ Assurances/gi, '').slice(0, 90).trim();
+    const searchQ = `"${cleanQueryTitle}" (site:cga.gov.tn OR site:cnlct.tn OR site:ctaf.gov.tn OR site:iort.gov.tn OR site:ftusanet.org OR site:bct.gov.tn OR filetype:pdf)`;
+    return {
+        ...item,
+        openAccessUrl: `https://www.google.com/search?q=${encodeURIComponent(searchQ)}`,
+        openAccessLabel: 'Chercher texte libre (Sources officielles)',
+    };
+}
 
 // Fetcher for Arabic News (specifically for Tunisia compliance & insurance)
 const fetchFromArabicNews = async (): Promise<NewsItem[]> => {
@@ -986,10 +1220,14 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
     items: ComplianceNewsOutput;
     diagnostics: NewsFeedDiagnostics;
 }> {
+    const cgaTask = fetchCgaDirectDocs();
+    const ctafTask = fetchCtafDirectDocs();
+
     const sourceFetchers: { name: string; fn: () => Promise<NewsItem[]> }[] = [
         { name: 'Juridoc.tn Assurances', fn: fetchFromJuridocAssurances },
         { name: 'JORT Officiel (JO 2026)', fn: fetchFromJortDirect },
-        { name: 'CGA Officiel', fn: fetchFromCgaDirect },
+        { name: 'CGA Officiel', fn: async () => (await cgaTask).items },
+        { name: 'CTAF Officiel', fn: async () => (await ctafTask).items },
         { name: 'Google News TN', fn: fetchFromGoogleNewsRSS },
         { name: 'Presse Arabe TN', fn: fetchFromArabicNews },
         { name: 'ComplyAdvantage', fn: fetchFromComplyAdvantage },
@@ -1001,7 +1239,16 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
         { name: 'MarketAux', fn: fetchFromMarketAux },
     ];
 
-    const results = await Promise.allSettled(sourceFetchers.map((s) => s.fn()));
+    const [results, cgaResolved, ctafResolved] = await Promise.all([
+        Promise.allSettled(sourceFetchers.map((s) => s.fn())),
+        cgaTask.catch(() => ({ items: [], freeRefs: [] })),
+        ctafTask.catch(() => ({ items: [], freeRefs: [] })),
+    ]);
+
+    const allFreeOfficialDocs: OfficialFreeDocRef[] = [
+        ...cgaResolved.freeRefs,
+        ...ctafResolved.freeRefs,
+    ];
 
     let allNews: NewsItem[] = [];
     const sourceDiagnostics: NewsSourceDiagnostic[] = [];
@@ -1048,7 +1295,7 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
     ];
 
     const nowMs = Date.now();
-    const recentFlashWindowMs = 35 * 24 * 60 * 60 * 1000;
+    const recentFlashWindowMs = 60 * 24 * 60 * 60 * 1000;
 
     const scoredNews = uniqueNews.map(item => {
         const itemMs = new Date(item.date).getTime();
@@ -1066,9 +1313,11 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
             isTunisiaRelated = true;
         }
 
+        const isRecent60d = !Number.isNaN(itemMs) && (nowMs - itemMs) <= recentFlashWindowMs;
         const detectedFlash = detectRegulatoryFlash(item.title, item.description || '', item.source);
-        const isFlash = Boolean(item.isFlash || detectedFlash.isFlash);
-        const flashType = item.flashType || detectedFlash.flashType;
+        // Un document ancien (> 60 jours) garde sa vraie date mais n'est jamais promu en Flash récent
+        const isFlash = isRecent60d && Boolean(item.isFlash || detectedFlash.isFlash);
+        const flashType = isFlash ? (item.flashType || detectedFlash.flashType) : undefined;
 
         if (isFlash) {
             isTunisiaRelated = true;
@@ -1076,21 +1325,28 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
         }
 
         const country = isTunisiaRelated ? 'TN' : (item.country || 'INTL');
-        return {
-            ...item,
-            score,
-            isHighPriority: isTunisiaRelated,
-            country,
-            isFlash,
-            flashType,
-        };
+        return enrichWithOpenAccessSource(
+            {
+                ...item,
+                score,
+                isHighPriority: isTunisiaRelated,
+                country,
+                isFlash,
+                flashType,
+            },
+            allFreeOfficialDocs
+        );
     });
 
     // RÈGLE 1 : Dès qu'un texte concerne seulement les banques, NE PAS L'AFFICHER.
     // RÈGLE 2 : Exclure tout texte JORT sans lien avec la conformité / veille réglementaire des assurances.
+    // RÈGLE 3 : Écarter les archives antérieures à 2026 (sauf fin 2025/2026) pour garder un flux d'actualités récent.
     const displayableNews = scoredNews.filter(item => {
         if (isPureBankingOnly(item)) return false;
         if (isJortText(item.title, item.description || '', item.source) && !isInsuranceComplianceText(item.title, item.description || '')) {
+            return false;
+        }
+        if (item.date < '2026-01-01') {
             return false;
         }
         return true;

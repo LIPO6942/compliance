@@ -244,6 +244,8 @@ export interface NewsItem {
   flashType?: 'JORT' | 'CGA' | 'BCT' | 'CTAF' | string;
   translatedTitle?: string;
   sector?: 'assurance' | 'banque' | 'autre';
+  openAccessUrl?: string;
+  openAccessLabel?: string;
 }
 
 export interface NewsSourceDiagnostic {

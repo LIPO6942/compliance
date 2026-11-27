@@ -2736,6 +2736,19 @@ export default function DashboardPage() {
                                     🌐 Traduit ({item.originalLanguage?.toUpperCase() || 'EN'})
                                   </Badge>
                                 )}
+                                {item.openAccessUrl && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      window.open(item.openAccessUrl, '_blank', 'noopener,noreferrer');
+                                    }}
+                                    className="text-[8px] font-bold px-1.5 py-0 rounded border border-emerald-300 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 transition-colors"
+                                    title={item.openAccessLabel || "Accéder gratuitement au texte intégral depuis une source officielle publique"}
+                                  >
+                                    🔓 Accès libre
+                                  </button>
+                                )}
                                 <span className="text-[9px] font-bold text-slate-400">
                                   {format(parseISO(item.date), 'dd MMM', { locale: fr })}
                                 </span>
@@ -3000,7 +3013,19 @@ export default function DashboardPage() {
                             </span>
                           </div>
 
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {item.openAccessUrl && (
+                              <a
+                                href={item.openAccessUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 transition-colors shadow-2xs"
+                                title="Accéder gratuitement au texte intégral depuis une source officielle publique (si Juridoc demande un abonnement)"
+                              >
+                                🔓 {item.openAccessLabel || 'Source libre'}
+                                <ExternalLink className="h-2.5 w-2.5" />
+                              </a>
+                            )}
                             <Button
                               variant="ghost"
                               size="sm"
