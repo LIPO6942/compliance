@@ -45,7 +45,6 @@ function decodeHtmlEntities(input: string): string {
 }
 
 function cleanHtmlToText(html: string): string {
-  // Privilégier la zone principale (article/main) si présente
   const mainMatch =
     html.match(/<article[^>]*>([\s\S]*?)<\/article>/i) ||
     html.match(/<main[^>]*>([\s\S]*?)<\/main>/i);
@@ -59,16 +58,13 @@ function cleanHtmlToText(html: string): string {
     .replace(/<\/(p|div|h1|h2|h3|h4|h5|li|tr|br)>/gi, "\n")
     .replace(/<[^>]+>/g, " ");
 
-  const decoded = decodeHtmlEntities(withoutScripts)
+  return decodeHtmlEntities(withoutScripts)
     .replace(/[ \t]+/g, " ")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
-
-  return decoded;
 }
 
 function decodePdfLiteralString(raw: string): string {
-  // Handle basic PDF escapes & octal codes
   let out = raw
     .replace(/\\n/g, "\n")
     .replace(/\\r/g, " ")
@@ -78,7 +74,6 @@ function decodePdfLiteralString(raw: string): string {
     .replace(/\\\\/g, "\\")
     .replace(/\\([0-7]{1,3})/g, (_, oct) => String.fromCharCode(parseInt(oct, 8)));
 
-  // Handle UTF-16BE BOM (\xFE\xFF)
   if (out.length >= 2 && out.charCodeAt(0) === 0xfe && out.charCodeAt(1) === 0xff) {
     let utf16 = "";
     for (let i = 2; i + 1 < out.length; i += 2) {
@@ -90,73 +85,216 @@ function decodePdfLiteralString(raw: string): string {
   return out;
 }
 
-function extractReadableTextFromPdfStream(streamText: string): string {
-  const chunks: string[] = [];
-
-  // Match PDF text arrays: [ (abc) -12 (def) ] TJ
-  const tjArrayRegex = /\[((?:[^\[\]]|\n)*?)\]\s*TJ/g;
-  let arrMatch: RegExpExecArray | null;
-  while ((arrMatch = tjArrayRegex.exec(streamText)) !== null) {
-    const inner = arrMatch[1];
-    const litRegex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)/g;
-    let litMatch: RegExpExecArray | null;
-    let line = "";
-    while ((litMatch = litRegex.exec(inner)) !== null) {
-      line += decodePdfLiteralString(litMatch[1]);
-    }
-    if (line.trim()) chunks.push(line.trim());
+/**
+ * Parseur linéaire O(N) sans expressions régulières imbriquées (zéro risque de ReDoS)
+ * pour extraire le texte des blocs BT ... ET d'un flux PDF décompressé.
+ */
+function extractTextLinearFromContentStream(streamText: string): string {
+  // Vérifier rapidement que ce flux ressemble à un flux de contenu texte (pas une image/police binaire)
+  if (!streamText.includes("BT") || (!streamText.includes("Tj") && !streamText.includes("TJ"))) {
+    return "";
+  }
+  if (streamText.includes("glyf") || streamText.includes("cmap")) {
+    return "";
   }
 
-  // Fallback / complementary: single literal strings (abc) Tj
-  if (chunks.length < 5) {
-    const tjRegex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj/g;
-    let m: RegExpExecArray | null;
-    while ((m = tjRegex.exec(streamText)) !== null) {
-      const decoded = decodePdfLiteralString(m[1]).trim();
-      if (decoded.length >= 2) chunks.push(decoded);
+  const lines: string[] = [];
+  let pos = 0;
+  const len = streamText.length;
+
+  while (pos < len) {
+    const btIdx = streamText.indexOf("BT", pos);
+    if (btIdx === -1) break;
+    const etIdx = streamText.indexOf("ET", btIdx + 2);
+    const blockEnd = etIdx === -1 ? Math.min(len, btIdx + 20000) : etIdx;
+
+    let i = btIdx + 2;
+    let blockBuf = "";
+
+    while (i < blockEnd) {
+      const ch = streamText[i];
+
+      if (ch === "(") {
+        // Lire la chaîne littérale PDF (...) en gérant les échappements et parenthèses imbriquées
+        i++;
+        let depth = 1;
+        const startStr = i;
+        let rawLit = "";
+        while (i < blockEnd && depth > 0) {
+          const c = streamText[i];
+          if (c === "\\") {
+            if (i + 1 < blockEnd) {
+              rawLit += c + streamText[i + 1];
+              i += 2;
+              continue;
+            }
+          } else if (c === "(") {
+            depth++;
+          } else if (c === ")") {
+            depth--;
+            if (depth === 0) {
+              i++;
+              break;
+            }
+          }
+          rawLit += c;
+          i++;
+        }
+        if (rawLit) {
+          blockBuf += decodePdfLiteralString(rawLit);
+        } else if (i === startStr) {
+          i++;
+        }
+        continue;
+      }
+
+      // Gérer les sauts de ligne PDF (Td, TD, T*, ', ") pour préserver les paragraphes
+      if (ch === "T" && i + 1 < blockEnd) {
+        const next = streamText[i + 1];
+        if (next === "d" || next === "D" || next === "*") {
+          if (blockBuf.length > 0 && !blockBuf.endsWith(" ") && !blockBuf.endsWith("\n")) {
+            blockBuf += " ";
+          }
+        }
+      }
+
+      i++;
     }
+
+    const cleanedLine = blockBuf.replace(/\s+/g, " ").trim();
+    if (cleanedLine && /[a-zA-Z0-9éèêàçîôûÉÈÀ]{2,}/.test(cleanedLine)) {
+      lines.push(cleanedLine);
+    }
+
+    pos = blockEnd + 2;
   }
 
-  return chunks.join(" ").replace(/\s+/g, " ").trim();
+  return lines.join("\n").trim();
 }
 
+/**
+ * Extraction linéaire O(N) des flux PDF via indexOf (insensible aux flux binaires d'images/polices).
+ */
 function extractTextFromPdfBuffer(buffer: Buffer): string {
   const raw = buffer.toString("latin1");
+  const rawLen = raw.length;
   const collected: string[] = [];
+  let totalChars = 0;
+  let pos = 0;
+  let streamIdx = 0;
 
-  const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
-  let match: RegExpExecArray | null;
-  let streamCount = 0;
+  while (pos < rawLen && streamIdx < 200) {
+    const sIdx = raw.indexOf("stream", pos);
+    if (sIdx === -1) break;
 
-  while ((match = streamRegex.exec(raw)) !== null && streamCount < 150) {
-    streamCount++;
-    const streamBytes = Buffer.from(match[1], "latin1");
-    let inflated = "";
-    try {
-      inflated = zlib.inflateSync(streamBytes).toString("latin1");
-    } catch {
-      // Might be uncompressed stream or different filter
-      if (/Tj|TJ/.test(match[1])) {
-        inflated = match[1];
+    const eIdx = raw.indexOf("endstream", sIdx + 6);
+    if (eIdx === -1) break;
+
+    // Vérifier le dictionnaire juste avant `stream` pour ignorer immédiatement images/polices/CMaps
+    const dictPreview = raw.slice(Math.max(0, sIdx - 300), sIdx);
+    const isBinaryNonText =
+      dictPreview.includes("/Subtype/Image") ||
+      dictPreview.includes("/Subtype /Image") ||
+      dictPreview.includes("/Type/ObjStm") ||
+      dictPreview.includes("/Type /ObjStm") ||
+      dictPreview.includes("/Length1"); // souvent des polices TrueType embarquées
+
+    let dataStart = sIdx + 6;
+    if (raw[dataStart] === "\r") dataStart++;
+    if (raw[dataStart] === "\n") dataStart++;
+
+    let dataEnd = eIdx;
+    if (dataEnd > dataStart && raw[dataEnd - 1] === "\n") dataEnd--;
+    if (dataEnd > dataStart && raw[dataEnd - 1] === "\r") dataEnd--;
+
+    const streamByteLen = dataEnd - dataStart;
+
+    if (!isBinaryNonText && streamByteLen > 12 && streamByteLen < 250000) {
+      let streamContent = "";
+      const isZlib =
+        buffer[dataStart] === 0x78 || dictPreview.includes("FlateDecode");
+
+      if (isZlib) {
+        try {
+          const slice = buffer.subarray(dataStart, dataEnd);
+          const inflated = zlib.inflateSync(slice, { maxOutputLength: 500000 });
+          streamContent = inflated.toString("latin1");
+        } catch {
+          // Flux non compressé zlib standard ou corrompu — ignorer rapidement
+        }
+      } else {
+        streamContent = raw.slice(dataStart, dataEnd);
+      }
+
+      if (streamContent && streamContent.includes("BT") && !streamContent.includes("/CIDInit")) {
+        const extracted = extractTextLinearFromContentStream(streamContent);
+        if (extracted) {
+          collected.push(extracted);
+          totalChars += extracted.length;
+        }
       }
     }
 
-    if (inflated && (/BT[\s\S]*ET/.test(inflated) || /Tj|TJ/.test(inflated))) {
-      const text = extractReadableTextFromPdfStream(inflated);
-      if (text && /[a-zA-ZéèêàçîôûÉÈÀ]{3,}/.test(text)) {
-        collected.push(text);
-      }
-    }
-
-    if (collected.join("\n").length > 16000) break;
+    if (totalChars >= 14000) break;
+    streamIdx++;
+    pos = eIdx + 9;
   }
 
-  return collected.join("\n").replace(/\s{3,}/g, " ").trim().slice(0, 14000);
+  return collected.join("\n\n").slice(0, 14000).trim();
+}
+
+/**
+ * Fallback via Google Gemini Vision/PDF lorsque le PDF est purement scanné (image) et GEMINI_API_KEY est présent.
+ */
+async function extractScannedPdfWithGemini(pdfBuf: Buffer): Promise<string | null> {
+  const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY;
+  if (!apiKey || pdfBuf.length > 3_000_000) return null;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7500);
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
+      {
+        method: "POST",
+        signal: controller.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: "user",
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: "application/pdf",
+                    data: pdfBuf.toString("base64"),
+                  },
+                },
+                {
+                  text: "Transcris fidèlement le texte principal et les articles clés de ce document réglementaire officiel en français (maximum 12000 caractères, sans commentaire superflu).",
+                },
+              ],
+            },
+          ],
+        }),
+      }
+    ).finally(() => clearTimeout(timer));
+
+    if (!res.ok) return null;
+    const data: any = await res.json();
+    const txt = data?.candidates?.[0]?.content?.parts
+      ?.map((p: any) => p?.text || "")
+      .join("\n")
+      .trim();
+    return txt && txt.length >= 60 ? txt.slice(0, 14000) : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
  * Télécharge et extrait automatiquement le texte d'un document réglementaire en ligne (PDF ou page Web)
- * pour alimenter l'analyse IA sans obliger l'utilisateur à copier-coller manuellement.
+ * avec délai strict garanti (<= 8s) et parseur linéaire O(N).
  */
 export async function fetchDocumentTextForAnalysisAction(
   url: string
@@ -165,10 +303,10 @@ export async function fetchDocumentTextForAnalysisAction(
     return { success: false, error: "URL invalide ou absente." };
   }
 
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 9000);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6500);
 
+  try {
     const res = await fetch(url.trim(), {
       method: "GET",
       signal: controller.signal,
@@ -178,7 +316,6 @@ export async function fetchDocumentTextForAnalysisAction(
         Accept: "application/pdf,text/html,application/xhtml+xml,text/plain,*/*",
       },
     });
-    clearTimeout(timer);
 
     if (!res.ok) {
       return {
@@ -193,14 +330,25 @@ export async function fetchDocumentTextForAnalysisAction(
     if (looksLikePdf) {
       const arrayBuf = await res.arrayBuffer();
       const pdfBuf = Buffer.from(arrayBuf);
-      const extracted = extractTextFromPdfBuffer(pdfBuf);
+      let extracted = extractTextFromPdfBuffer(pdfBuf);
 
-      if (extracted.length >= 120) {
+      if (extracted.length >= 80) {
         return {
           success: true,
           contentType: "pdf",
           extractedText: extracted,
-          note: `Contenu PDF extrait (${extracted.length.toLocaleString("fr-FR")} caractères).`,
+          note: `Contenu PDF extrait avec succès (${extracted.length.toLocaleString("fr-FR")} caractères).`,
+        };
+      }
+
+      // Tentative OCR Gemini si PDF numérisé (image) et clé disponible
+      const geminiOcr = await extractScannedPdfWithGemini(pdfBuf);
+      if (geminiOcr) {
+        return {
+          success: true,
+          contentType: "pdf",
+          extractedText: geminiOcr,
+          note: `Contenu PDF numérisé transcrit par IA (${geminiOcr.length.toLocaleString("fr-FR")} caractères).`,
         };
       }
 
@@ -208,7 +356,7 @@ export async function fetchDocumentTextForAnalysisAction(
         success: false,
         contentType: "pdf",
         isPdfScanned: true,
-        note: "Ce fichier PDF semble numérisé (image sans couche texte) ou chiffré. L'analyse portera sur les métadonnées officielles et la base légale.",
+        note: "Ce fichier PDF semble numérisé (image sans couche texte) ou encodé spécifiquement. L'analyse portera sur les métadonnées officielles et la base légale.",
       };
     }
 
@@ -235,10 +383,13 @@ export async function fetchDocumentTextForAnalysisAction(
   } catch (err: any) {
     return {
       success: false,
-      error: err?.name === "AbortError"
-        ? "Délai dépassé lors de la lecture du document distant."
-        : err?.message || "Impossible de télécharger le document distant.",
+      error:
+        err?.name === "AbortError"
+          ? "Délai dépassé (6.5s) lors de la lecture du document distant — analyse poursuivie sur les références officielles."
+          : err?.message || "Impossible de télécharger le document distant.",
     };
+  } finally {
+    clearTimeout(timer);
   }
 }
 

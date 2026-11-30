@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
-import { analyzeRegulationAction, fetchDocumentTextForAnalysisAction } from "./actions";
+import { analyzeRegulationAction, fetchDocumentTextForAnalysisAction, type FetchDocumentTextResult } from "./actions";
 import { useToast } from "@/hooks/use-toast";
 import { AlertCircle, CheckCircle, Sparkles, FileText, Tag, ListChecks, X, ThumbsUp, Trash2, PlusCircle, Zap, ShieldCheck, Search, BrainCircuit, Globe, Loader2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -55,6 +55,7 @@ export default function RegulatoryWatchPage() {
   const pendingImportRef = React.useRef<any>(null);
   const [importExtractionDone, setImportExtractionDone] = React.useState(false);
   const autoAnalyzedRef = React.useRef(false);
+  const didReadSessionRef = React.useRef(false);
 
   const form = useForm<RegulatoryWatchFormValues>({
     resolver: zodResolver(formSchema),
@@ -87,13 +88,33 @@ export default function RegulatoryWatchPage() {
     []
   );
 
+  // Wrapper avec timeout strict côté navigateur pour ne jamais rester bloqué sur "Extraction..."
+  const extractWithTimeout = React.useCallback(
+    async (url: string, ms: number = 9500): Promise<FetchDocumentTextResult> => {
+      return Promise.race([
+        fetchDocumentTextForAnalysisAction(url),
+        new Promise<FetchDocumentTextResult>((resolve) =>
+          setTimeout(
+            () =>
+              resolve({
+                success: false,
+                error: "Délai maximal d'extraction atteint — l'analyse continue sur les références disponibles.",
+              }),
+            ms
+          )
+        ),
+      ]);
+    },
+    []
+  );
+
   // Étape 1 : Lecture du document transmis depuis Intelligence Flux / Flash & extraction URL si disponible
   React.useEffect(() => {
-    if (typeof window === "undefined") return;
-    let cancelled = false;
+    if (typeof window === "undefined" || didReadSessionRef.current) return;
     try {
       const stored = sessionStorage.getItem("pending_regulatory_analysis_item");
       if (!stored) return;
+      didReadSessionRef.current = true;
       const item = JSON.parse(stored);
       sessionStorage.removeItem("pending_regulatory_analysis_item");
       pendingImportRef.current = item;
@@ -106,12 +127,17 @@ export default function RegulatoryWatchPage() {
       const baseHeader = `Source : ${item.source || 'Veille Officielle'}${item.date ? ` (${item.date})` : ''}\nTitre : ${item.title || ''}${item.url ? `\nLien : ${item.url}` : ''}\n\nRésumé / Dispositif :\n${item.description || item.title || ''}`;
       form.setValue("regulationText", baseHeader, { shouldValidate: true });
 
+      // Pré-sélectionner immédiatement des mots-clés dès que possible
+      const initialKw = selectSmartKeywordsForText(baseHeader, effectiveKeywords);
+      if (initialKw.length > 0) {
+        form.setValue("keywords", initialKw, { shouldValidate: true });
+      }
+
       if (item.url && /^https?:\/\//i.test(item.url)) {
         setIsExtractingDoc(true);
         setExtractionNote("Lecture automatique du document officiel depuis son URL en cours...");
-        fetchDocumentTextForAnalysisAction(item.url)
+        extractWithTimeout(item.url, 9500)
           .then((res) => {
-            if (cancelled) return;
             if (res.success && res.extractedText && res.extractedText.length >= 60) {
               const enriched = `${baseHeader}\n\n=== CONTENU EXTRAIT DU DOCUMENT ===\n${res.extractedText}`;
               form.setValue("regulationText", enriched, { shouldValidate: true });
@@ -119,31 +145,28 @@ export default function RegulatoryWatchPage() {
             } else {
               setExtractionNote(
                 res.note ||
+                  res.error ||
                   "Le texte intégral n'est pas directement extractible depuis ce lien — l'analyse portera sur les métadonnées officielles et la base réglementaire."
               );
             }
           })
           .catch(() => {
-            if (!cancelled) {
-              setExtractionNote("Extraction distante indisponible — analyse basée sur les références officielles.");
-            }
+            setExtractionNote("Extraction distante indisponible — analyse basée sur les références officielles.");
           })
           .finally(() => {
-            if (!cancelled) {
-              setIsExtractingDoc(false);
-              setImportExtractionDone(true);
-            }
+            setIsExtractingDoc(false);
+            setImportExtractionDone(true);
           });
       } else {
         setImportExtractionDone(true);
       }
     } catch (e) {
       console.warn("Erreur lecture brouillon analyse", e);
+      setIsExtractingDoc(false);
+      setImportExtractionDone(true);
     }
-    return () => {
-      cancelled = true;
-    };
-  }, [form]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const onSubmit = React.useCallback(async (data: RegulatoryWatchFormValues) => {
     setIsLoading(true);
@@ -218,8 +241,8 @@ export default function RegulatoryWatchPage() {
     setIsExtractingDoc(true);
     setExtractionNote(null);
     try {
-      const res = await fetchDocumentTextForAnalysisAction(url);
-      if (res.success && res.extractedText) {
+      const res = await extractWithTimeout(url, 9500);
+      if (res.success && "extractedText" in res && res.extractedText) {
         form.setValue("regulationText", `Lien source : ${url}\n\n${res.extractedText}`, { shouldValidate: true });
         setExtractionNote(res.note || "Document extrait avec succès.");
         const matched = selectSmartKeywordsForText(res.extractedText, effectiveKeywords);
@@ -231,11 +254,12 @@ export default function RegulatoryWatchPage() {
           description: res.note || "Le texte du document a été importé dans la zone d'analyse.",
         });
       } else {
-        setExtractionNote(res.note || res.error || "Contenu inaccessible automatiquement.");
+        const noteMsg = ("note" in res ? res.note : undefined) || res.error || "Contenu inaccessible automatiquement.";
+        setExtractionNote(noteMsg);
         toast({
           variant: "destructive",
           title: "Extraction partielle ou bloquée",
-          description: res.note || res.error || "Collez le texte du document manuellement ci-dessous.",
+          description: noteMsg,
         });
       }
     } finally {

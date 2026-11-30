@@ -1749,14 +1749,6 @@ export default function DashboardPage() {
                     Analyser (IA)
                   </Button>
                 </div>
-                <Button
-                  size="sm"
-                  onClick={() => handleConvertFlashToAlert(activeFlash)}
-                  className="h-8 text-xs font-bold bg-rose-500 hover:bg-rose-600 text-white rounded-xl shadow-lg shadow-rose-500/30 gap-1.5 active:scale-95 transition-all"
-                >
-                  <Zap className="h-3.5 w-3.5" />
-                  Créer Alerte
-                </Button>
                 <button
                   onClick={() => handleDismissFlash(activeFlash.id)}
                   className="p-1.5 text-rose-300/70 hover:text-white hover:bg-white/10 rounded-lg transition-colors ml-1"
@@ -2915,18 +2907,6 @@ export default function DashboardPage() {
                             <Button
                               variant="ghost"
                               size="icon"
-                              className="h-7 w-7 hover:bg-rose-50 hover:text-rose-600 rounded-full"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleConvertFlashToAlert(item);
-                              }}
-                              title="Convertir en Alerte Conformité"
-                            >
-                              <Zap className="h-3.5 w-3.5 text-rose-500" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="icon"
                               className="h-7 w-7 hover:bg-slate-100 hover:text-slate-600 rounded-full"
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -3215,16 +3195,6 @@ export default function DashboardPage() {
                             >
                               <BrainCircuit className="h-3 w-3 text-indigo-600" />
                               Analyser (IA)
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => handleConvertFlashToAlert(item)}
-                              className="h-7 px-2.5 text-xs font-bold text-rose-600 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-xl gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity"
-                              title="Créer une alerte formelle dans le Centre d'Alertes"
-                            >
-                              <Zap className="h-3 w-3" />
-                              Créer Alerte Conformité
                             </Button>
                             {item.url && (
                               <a
