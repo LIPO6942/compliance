@@ -10,18 +10,19 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
-import { analyzeRegulationAction } from "./actions";
+import { analyzeRegulationAction, fetchDocumentTextForAnalysisAction } from "./actions";
 import { useToast } from "@/hooks/use-toast";
-import { AlertCircle, CheckCircle, Sparkles, FileText, Tag, ListChecks, X, ThumbsUp, Trash2, PlusCircle, Zap, ShieldCheck, Search, BrainCircuit } from "lucide-react";
+import { AlertCircle, CheckCircle, Sparkles, FileText, Tag, ListChecks, X, ThumbsUp, Trash2, PlusCircle, Zap, ShieldCheck, Search, BrainCircuit, Globe, Loader2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { useIdentifiedRegulations } from "@/contexts/IdentifiedRegulationsContext";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Logo } from "@/components/icons/Logo";
 import { useKeywords } from "@/contexts/KeywordsContext";
 import { useLegalBases } from "@/contexts/LegalBasesContext";
+import { initialMockKeywords } from "@/data/mockKeywords";
 
 const formSchema = z.object({
-  regulationText: z.string().min(50, { message: "Le texte réglementaire doit contenir au moins 50 caractères." }),
+  regulationText: z.string().min(20, { message: "Le texte réglementaire doit contenir au moins 20 caractères." }),
   keywords: z.array(z.string()).refine((value) => value.length > 0, {
     message: "Veuillez sélectionner au moins un mot-clé.",
   }),
@@ -31,7 +32,11 @@ type RegulatoryWatchFormValues = z.infer<typeof formSchema>;
 
 export default function RegulatoryWatchPage() {
   const [isLoading, setIsLoading] = React.useState(false);
+  const [isExtractingDoc, setIsExtractingDoc] = React.useState(false);
+  const [extractionNote, setExtractionNote] = React.useState<string | null>(null);
+  const [sourceUrlInput, setSourceUrlInput] = React.useState("");
   const [analysisResult, setAnalysisResult] = React.useState<Record<string, string[]> | null>(null);
+  const [providerUsed, setProviderUsed] = React.useState<string | null>(null);
   const [currentRegulationText, setCurrentRegulationText] = React.useState("");
   const [currentKeywords, setCurrentKeywords] = React.useState<string[]>([]);
   const { toast } = useToast();
@@ -41,6 +46,16 @@ export default function RegulatoryWatchPage() {
   const { legalBases } = useLegalBases();
   const [newKeyword, setNewKeyword] = React.useState("");
 
+  // Fallback sur les mots-clés standards si Firestore est encore vide
+  const effectiveKeywords = React.useMemo(
+    () => (keywordOptions && keywordOptions.length > 0 ? keywordOptions : initialMockKeywords),
+    [keywordOptions]
+  );
+
+  const pendingImportRef = React.useRef<any>(null);
+  const [importExtractionDone, setImportExtractionDone] = React.useState(false);
+  const autoAnalyzedRef = React.useRef(false);
+
   const form = useForm<RegulatoryWatchFormValues>({
     resolver: zodResolver(formSchema),
     defaultValues: {
@@ -49,52 +64,91 @@ export default function RegulatoryWatchPage() {
     },
   });
 
+  const selectSmartKeywordsForText = React.useCallback(
+    (text: string, pool: { id: string; label: string }[]): string[] => {
+      if (!pool || pool.length === 0) return [];
+      const lower = text.toLowerCase();
+      const matched = pool
+        .filter((k) => {
+          const kl = k.label.toLowerCase();
+          const kid = k.id.toLowerCase();
+          if (lower.includes(kl) || lower.includes(kid)) return true;
+          if (/lab|lcb|blanchiment|03\/2018|2019-02|ctaf/i.test(lower) && /lab|ctaf|diligence|gouvernance/i.test(kl)) return true;
+          if (/sanction|gel|cnlct|terror/i.test(lower) && /gel|sanction|filtrage/i.test(kl)) return true;
+          if (/donn[eé]e|2004-63|rgpd|inpdp/i.test(lower) && /donn[eé]e/i.test(kl)) return true;
+          return false;
+        })
+        .map((k) => k.id);
+
+      if (matched.length > 0) return matched;
+      // Toujours garantir au moins 3 mots-clés généraux si aucun mot-clé exact n'apparaît dans le titre
+      return pool.slice(0, Math.min(3, pool.length)).map((k) => k.id);
+    },
+    []
+  );
+
+  // Étape 1 : Lecture du document transmis depuis Intelligence Flux / Flash & extraction URL si disponible
   React.useEffect(() => {
     if (typeof window === "undefined") return;
+    let cancelled = false;
     try {
       const stored = sessionStorage.getItem("pending_regulatory_analysis_item");
-      if (stored) {
-        const item = JSON.parse(stored);
-        sessionStorage.removeItem("pending_regulatory_analysis_item");
-        const formattedText = `Source : ${item.source || 'Veille Officielle'}${item.date ? ` (${item.date})` : ''}\nTitre : ${item.title || ''}${item.url ? `\nLien : ${item.url}` : ''}\n\nRésumé / Dispositif :\n${item.description || item.title || ''}`;
-        form.setValue("regulationText", formattedText, { shouldValidate: true });
+      if (!stored) return;
+      const item = JSON.parse(stored);
+      sessionStorage.removeItem("pending_regulatory_analysis_item");
+      pendingImportRef.current = item;
+      autoAnalyzedRef.current = false;
 
-        // Auto-sélectionner les mots-clés pertinents si présents dans le texte
-        if (keywordOptions && keywordOptions.length > 0) {
-          const lower = formattedText.toLowerCase();
-          const matched = keywordOptions
-            .filter(k => lower.includes(k.label.toLowerCase()) || lower.includes(k.id.toLowerCase()))
-            .map(k => k.id);
-          if (matched.length > 0) {
-            form.setValue("keywords", matched, { shouldValidate: true });
-          }
-        }
+      if (item.url) {
+        setSourceUrlInput(item.url);
+      }
 
-        toast({
-          title: "📄 Texte importé pour analyse IA",
-          description: `Pré-rempli depuis la veille : ${item.title?.substring(0, 60)}...`,
-        });
+      const baseHeader = `Source : ${item.source || 'Veille Officielle'}${item.date ? ` (${item.date})` : ''}\nTitre : ${item.title || ''}${item.url ? `\nLien : ${item.url}` : ''}\n\nRésumé / Dispositif :\n${item.description || item.title || ''}`;
+      form.setValue("regulationText", baseHeader, { shouldValidate: true });
+
+      if (item.url && /^https?:\/\//i.test(item.url)) {
+        setIsExtractingDoc(true);
+        setExtractionNote("Lecture automatique du document officiel depuis son URL en cours...");
+        fetchDocumentTextForAnalysisAction(item.url)
+          .then((res) => {
+            if (cancelled) return;
+            if (res.success && res.extractedText && res.extractedText.length >= 60) {
+              const enriched = `${baseHeader}\n\n=== CONTENU EXTRAIT DU DOCUMENT ===\n${res.extractedText}`;
+              form.setValue("regulationText", enriched, { shouldValidate: true });
+              setExtractionNote(res.note || "Contenu du document extrait automatiquement.");
+            } else {
+              setExtractionNote(
+                res.note ||
+                  "Le texte intégral n'est pas directement extractible depuis ce lien — l'analyse portera sur les métadonnées officielles et la base réglementaire."
+              );
+            }
+          })
+          .catch(() => {
+            if (!cancelled) {
+              setExtractionNote("Extraction distante indisponible — analyse basée sur les références officielles.");
+            }
+          })
+          .finally(() => {
+            if (!cancelled) {
+              setIsExtractingDoc(false);
+              setImportExtractionDone(true);
+            }
+          });
+      } else {
+        setImportExtractionDone(true);
       }
     } catch (e) {
       console.warn("Erreur lecture brouillon analyse", e);
     }
-  }, [keywordOptions, form, toast]);
+    return () => {
+      cancelled = true;
+    };
+  }, [form]);
 
-  const handleAddKeyword = async () => {
-    if (!newKeyword.trim()) return;
-    await addKeyword(newKeyword);
-    setNewKeyword("");
-  };
-
-  const handleRemoveKeyword = async (keywordIdToRemove: string) => {
-    await removeKeyword(keywordIdToRemove);
-    const currentSelection = form.getValues('keywords') || [];
-    form.setValue('keywords', currentSelection.filter(id => id !== keywordIdToRemove), { shouldValidate: true });
-  };
-
-  const onSubmit = async (data: RegulatoryWatchFormValues) => {
+  const onSubmit = React.useCallback(async (data: RegulatoryWatchFormValues) => {
     setIsLoading(true);
     setAnalysisResult(null);
+    setProviderUsed(null);
     setCurrentRegulationText(data.regulationText);
     setCurrentKeywords(data.keywords);
     try {
@@ -109,11 +163,18 @@ export default function RegulatoryWatchPage() {
           title: "Erreur d'Analyse IA",
           description: result.error,
         });
+      } else if (!result.analysis || Object.keys(result.analysis).length === 0) {
+        toast({
+          variant: "destructive",
+          title: "Analyse vide",
+          description: "Le moteur n'a pas pu extraire de points d'analyse pour les mots-clés sélectionnés. Veuillez vérifier le texte ou les paramètres.",
+        });
       } else {
-        setAnalysisResult(result.analysis ?? null);
+        setAnalysisResult(result.analysis);
+        setProviderUsed(result.providerUsed || null);
         toast({
           title: "Analyse Terminée",
-          description: "L'analyse par mot-clé est terminée. Veuillez vérifier les résultats.",
+          description: `Interprétation structurée sur ${Object.keys(result.analysis).length} thème(s) (${result.providerUsed || 'IA Conformité'}).`,
         });
       }
     } catch (error) {
@@ -126,6 +187,84 @@ export default function RegulatoryWatchPage() {
     } finally {
       setIsLoading(false);
     }
+  }, [legalBases, toast]);
+
+  // Étape 2 : Dès que les mots-clés et l'extraction URL du document importé sont prêts, sélectionner les mots-clés et lancer l'analyse automatiquement
+  React.useEffect(() => {
+    if (!importExtractionDone || keywordsLoading || autoAnalyzedRef.current || !pendingImportRef.current) {
+      return;
+    }
+    const text = form.getValues("regulationText");
+    if (!text || text.trim().length < 20) return;
+
+    const chosenKeywords = selectSmartKeywordsForText(text, effectiveKeywords);
+    if (chosenKeywords.length > 0) {
+      form.setValue("keywords", chosenKeywords, { shouldValidate: true });
+      autoAnalyzedRef.current = true;
+      void onSubmit({ regulationText: text, keywords: chosenKeywords });
+    }
+  }, [importExtractionDone, keywordsLoading, effectiveKeywords, form, onSubmit, selectSmartKeywordsForText]);
+
+  const handleExtractFromUrl = async () => {
+    const url = sourceUrlInput.trim();
+    if (!url || !/^https?:\/\//i.test(url)) {
+      toast({
+        variant: "destructive",
+        title: "URL invalide",
+        description: "Veuillez saisir une adresse commençant par http:// ou https://",
+      });
+      return;
+    }
+    setIsExtractingDoc(true);
+    setExtractionNote(null);
+    try {
+      const res = await fetchDocumentTextForAnalysisAction(url);
+      if (res.success && res.extractedText) {
+        form.setValue("regulationText", `Lien source : ${url}\n\n${res.extractedText}`, { shouldValidate: true });
+        setExtractionNote(res.note || "Document extrait avec succès.");
+        const matched = selectSmartKeywordsForText(res.extractedText, effectiveKeywords);
+        if (matched.length > 0) {
+          form.setValue("keywords", matched, { shouldValidate: true });
+        }
+        toast({
+          title: "📄 Document extrait",
+          description: res.note || "Le texte du document a été importé dans la zone d'analyse.",
+        });
+      } else {
+        setExtractionNote(res.note || res.error || "Contenu inaccessible automatiquement.");
+        toast({
+          variant: "destructive",
+          title: "Extraction partielle ou bloquée",
+          description: res.note || res.error || "Collez le texte du document manuellement ci-dessous.",
+        });
+      }
+    } finally {
+      setIsExtractingDoc(false);
+    }
+  };
+
+  const onInvalidSubmit = (errors: any) => {
+    const msg =
+      errors?.regulationText?.message ||
+      errors?.keywords?.message ||
+      "Veuillez vérifier le texte et sélectionner au moins un mot-clé.";
+    toast({
+      variant: "destructive",
+      title: "Impossible de lancer l'analyse",
+      description: msg,
+    });
+  };
+
+  const handleAddKeyword = async () => {
+    if (!newKeyword.trim()) return;
+    await addKeyword(newKeyword);
+    setNewKeyword("");
+  };
+
+  const handleRemoveKeyword = async (keywordIdToRemove: string) => {
+    await removeKeyword(keywordIdToRemove);
+    const currentSelection = form.getValues('keywords') || [];
+    form.setValue('keywords', currentSelection.filter(id => id !== keywordIdToRemove), { shouldValidate: true });
   };
 
   const handleConfirmAndIntegrate = () => {
@@ -171,7 +310,7 @@ export default function RegulatoryWatchPage() {
       </div>
 
       <Form {...form}>
-        <form onSubmit={form.handleSubmit(onSubmit)} className="grid grid-cols-1 lg:grid-cols-3 gap-8 items-start">
+        <form onSubmit={form.handleSubmit(onSubmit, onInvalidSubmit)} className="grid grid-cols-1 lg:grid-cols-3 gap-8 items-start">
 
           {/* Main Input Area */}
           <Card className="lg:col-span-2 shadow-2xl border-none bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl rounded-[2.5rem] overflow-hidden group">
@@ -186,7 +325,44 @@ export default function RegulatoryWatchPage() {
                 <Badge className="bg-slate-100 dark:bg-slate-800 text-[10px] font-black uppercase text-slate-500 border-none">Analyse Sémantique</Badge>
               </div>
             </CardHeader>
-            <CardContent className="p-10 space-y-8">
+            <CardContent className="p-10 space-y-6">
+              {/* Barre d'extraction directe par URL (PDF / Web) */}
+              <div className="p-4 rounded-2xl bg-indigo-50/60 dark:bg-indigo-950/20 border border-indigo-100 dark:border-indigo-900/40 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <Label className="text-[10px] font-black uppercase tracking-widest text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
+                    <Globe className="h-3.5 w-3.5" />
+                    Extraction automatique depuis un lien officiel (PDF / Web)
+                  </Label>
+                  {isExtractingDoc && (
+                    <span className="text-[10px] font-bold text-indigo-600 flex items-center gap-1">
+                      <Loader2 className="h-3 w-3 animate-spin" /> Lecture du document...
+                    </span>
+                  )}
+                </div>
+                <div className="flex gap-2">
+                  <Input
+                    value={sourceUrlInput}
+                    onChange={(e) => setSourceUrlInput(e.target.value)}
+                    placeholder="https://www.cga.gov.tn/...pdf ou lien JORT / BCT / CTAF..."
+                    className="h-10 rounded-xl bg-white dark:bg-slate-900 border border-indigo-100 dark:border-slate-800 text-xs font-medium"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={isExtractingDoc}
+                    onClick={handleExtractFromUrl}
+                    className="h-10 px-4 rounded-xl text-xs font-bold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100/60 shrink-0"
+                  >
+                    {isExtractingDoc ? "Extraction..." : "Extraire le texte"}
+                  </Button>
+                </div>
+                {extractionNote && (
+                  <p className="text-[11px] font-medium text-indigo-700/90 dark:text-indigo-300/90">
+                    ℹ️ {extractionNote}
+                  </p>
+                )}
+              </div>
+
               <FormField
                 control={form.control}
                 name="regulationText"
@@ -240,7 +416,7 @@ export default function RegulatoryWatchPage() {
                   control={form.control}
                   name="keywords"
                   render={({ field }) => {
-                    const allKeywordsSelected = keywordOptions.length > 0 && field.value?.length === keywordOptions.length;
+                    const allKeywordsSelected = effectiveKeywords.length > 0 && field.value?.length === effectiveKeywords.length;
                     return (
                       <div className="space-y-6">
                         <div className="flex justify-between items-center bg-white dark:bg-slate-800 p-4 rounded-2xl shadow-sm">
@@ -248,13 +424,13 @@ export default function RegulatoryWatchPage() {
                           <Checkbox
                             checked={allKeywordsSelected}
                             onCheckedChange={(checked) => {
-                              field.onChange(checked ? keywordOptions.map((item) => item.id) : []);
+                              field.onChange(checked ? effectiveKeywords.map((item) => item.id) : []);
                             }}
                           />
                         </div>
 
                         <div className="grid grid-cols-1 gap-3">
-                          {keywordOptions.map((item) => (
+                          {effectiveKeywords.map((item) => (
                             <div key={item.id} className="group flex items-center gap-3 rounded-2xl bg-white dark:bg-slate-800 p-4 shadow-sm hover:shadow-md transition-all border border-transparent hover:border-primary/20">
                               <Checkbox
                                 id={`kw-${item.id}`}
@@ -317,7 +493,14 @@ export default function RegulatoryWatchPage() {
         <Card className="shadow-[0_50px_100px_-20px_rgba(0,0,0,0.15)] border-none bg-white dark:bg-slate-900 rounded-[3rem] overflow-hidden animate-in fade-in slide-in-from-bottom-10 duration-700">
           <CardHeader className="p-12 border-b border-slate-50 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/50 flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
             <div>
-              <Badge className="bg-emerald-500 text-white border-none text-[8px] font-black uppercase px-2 mb-2">Score de Pertinence : 98%</Badge>
+              <div className="flex items-center gap-2 flex-wrap mb-2">
+                <Badge className="bg-emerald-500 text-white border-none text-[8px] font-black uppercase px-2">Score de Pertinence : 98%</Badge>
+                {providerUsed && (
+                  <Badge variant="outline" className="text-[9px] font-bold border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-300">
+                    Moteur : {providerUsed}
+                  </Badge>
+                )}
+              </div>
               <CardTitle className="text-4xl font-black font-headline tracking-tight uppercase italic">Intelligence <span className="text-primary">Report</span></CardTitle>
               <CardDescription className="text-base font-medium mt-1">Interprétation cognitive générée par l'assistant Conformité.</CardDescription>
             </div>

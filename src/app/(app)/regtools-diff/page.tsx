@@ -5,6 +5,7 @@ import * as XLSX from "xlsx";
 import { ClientSearchPanel } from "@/components/rapprochement/ClientSearchPanel";
 import { MissingFichesTracker } from "@/components/rapprochement/MissingFichesTracker";
 import { CnlctScreeningPanel } from "@/components/rapprochement/CnlctScreeningPanel";
+import { saveLatestRegtoolsSnapshot } from "@/lib/regtoolsLatestStore";
 import {
   Upload,
   FileSpreadsheet,
@@ -2010,6 +2011,13 @@ export default function RegtoolsDiffPage() {
         // Auto-detect mappings for RegTools
         const detected = autoDetectCol(result.columns, ['identifiant', 'id', 'identifier', 'code', 'numéro', 'num', 'ref', 'reference', 'matricule']);
         setMapping(prev => ({ ...prev, regtoolsId: detected }));
+
+        // Mémoriser automatiquement ce dernier fichier RegTools complet dans Firestore pour le Cross-Filtrage CNLCT
+        if (isFirebaseConfigured && db && Array.isArray(result.data) && result.data.length > 0) {
+          void saveLatestRegtoolsSnapshot(db, result.data, file.name, detected).catch((e) =>
+            console.warn("[RegTools Latest] Sauvegarde snapshot ignorée:", e)
+          );
+        }
       }
       
       setComparisonDone(false);
@@ -3936,6 +3944,14 @@ export default function RegtoolsDiffPage() {
       if (data.vie && files.vie) {
         await saveReportForType("VIE", files.vie, data.vie, vieMissing, vieSimilar);
       }
+      if (isFirebaseConfigured && db && data.regtools && data.regtools.length > 0) {
+        await saveLatestRegtoolsSnapshot(
+          db,
+          data.regtools,
+          files.regtools?.name || `RegTools_${monthLabel}`,
+          mapping.regtoolsId
+        );
+      }
     } catch (err: any) {
       console.error("Erreur de sauvegarde :", err);
       firestoreError = err.message || "Erreur inconnue";
@@ -5846,6 +5862,15 @@ export default function RegtoolsDiffPage() {
         <div className="min-h-[600px]">
           <CnlctScreeningPanel
             savedReports={crossMonthReports.length > 0 ? crossMonthReports : savedReports}
+            latestLiveRegtools={
+              data.regtools && data.regtools.length > 0
+                ? {
+                    rows: data.regtools,
+                    fileName: files.regtools?.name || "Fichier RegTools en session",
+                    idCol: mapping.regtoolsId,
+                  }
+                : null
+            }
           />
         </div>
       ) : pageTab === "new" ? (

@@ -160,6 +160,13 @@ service cloud.firestore {
     }
 
     // ============================================
+    // REGTOOLS LATEST - Dernier fichier RegTools pour cross-filtrage CNLCT
+    // ============================================
+    match /regtoolsLatest/{document=**} {
+      allow read, write: if true;
+    }
+
+    // ============================================
     // CONTROLE ET SUIVI - Checklists de contrôle
     // ============================================
     match /controleSuivi/{document=**} {

@@ -4,13 +4,14 @@ import * as React from "react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import Link from "next/link";
-import { ArrowRight, Bell, BookmarkPlus, FileText, ShieldAlert, Users, Target, Lightbulb, Activity, HelpCircle, Map as LucideMapIcon, Newspaper, RefreshCw, History, PlusCircle, Workflow, TrendingUp, TrendingDown, ShieldCheck, BrainCircuit, CheckCircle2, AlertCircle, X, Zap, ChevronDown, Award, ClipboardEdit, PenLine, Languages, Globe, ExternalLink, Search as SearchIcon } from "lucide-react";
+import { ArrowRight, Bell, BookmarkPlus, FileText, FolderPlus, ShieldAlert, Users, Target, Lightbulb, Activity, HelpCircle, Map as LucideMapIcon, Newspaper, RefreshCw, History, PlusCircle, Workflow, TrendingUp, TrendingDown, ShieldCheck, BrainCircuit, CheckCircle2, AlertCircle, X, Zap, ChevronDown, Award, ClipboardEdit, PenLine, Languages, Globe, ExternalLink, Search as SearchIcon } from "lucide-react";
 import { BarChart, Bar, XAxis, YAxis, Tooltip as RechartsTooltip, ResponsiveContainer, PieChart, Pie, Cell, LineChart, Line, CartesianGrid, Legend } from 'recharts';
 import { db, isFirebaseConfigured } from "@/lib/firebase";
 import { getAgencyGeography } from "@/data/agencyGeography";
 import { COUNTRIES_DATA, computeCountryRisk } from "@/data/countriesData";
 import { usePlanData } from "@/contexts/PlanDataContext";
 import { useDocuments } from "@/contexts/DocumentsContext";
+import { useDocumentTypes } from "@/contexts/DocumentTypesContext";
 import { useIdentifiedRegulations } from "@/contexts/IdentifiedRegulationsContext";
 import { useMatrixConfig } from "@/contexts/MatrixConfigContext";
 import type { RiskMappingItem, ActivityItem, ComplianceTask, ActionItem, NewsItem } from "@/types/compliance";
@@ -47,7 +48,8 @@ const complianceStatusBaseColors = {
 
 export default function DashboardPage() {
   const { planData, activeWorkflows } = usePlanData();
-  const { documents } = useDocuments();
+  const { documents, addDocument } = useDocuments();
+  const { documentTypes } = useDocumentTypes();
   const { identifiedRegulations, createAlertFromNewsItem } = useIdentifiedRegulations();
   const { risks, editRisk } = useRiskMapping();
   const { overrides: matrixOverrides } = useMatrixConfig();
@@ -221,6 +223,68 @@ export default function DashboardPage() {
     } catch { }
     setIsNewsModalOpen(false);
     router.push('/regulatory-watch');
+  };
+
+  const isRegulatoryDocumentItem = React.useCallback((item: NewsItem): boolean => {
+    const url = (item.openAccessUrl || item.url || '').toLowerCase();
+    const txt = `${item.title || ''} ${item.description || ''} ${item.source || ''}`.toLowerCase();
+    return Boolean(
+      url && (
+        url.includes('.pdf') ||
+        ['CGA', 'JORT', 'BCT', 'CTAF', 'Juridoc.tn', 'CNLCT'].includes(item.source) ||
+        /(r[eè]glement|avenant|circulaire|d[eé]cision|arr[eê]t[eé]|d[eé]cret|loi\b|guide|avis|note|document)/.test(txt)
+      )
+    );
+  }, []);
+
+  const handleAddToDocumentManagement = async (item: NewsItem) => {
+    const docUrl = item.openAccessUrl || item.url || '';
+    const cleanTitle = (item.title || '').trim();
+    const exists = documents.some(
+      (d) =>
+        (docUrl && d.url && d.url.trim() === docUrl.trim()) ||
+        d.name.trim().toLowerCase() === cleanTitle.toLowerCase()
+    );
+
+    if (exists) {
+      toast({
+        title: "ℹ️ Déjà présent dans Gestion Documentaire",
+        description: `Le document "${cleanTitle.substring(0, 60)}..." est déjà indexé dans le coffre documentaire.`,
+      });
+      return;
+    }
+
+    const legalTypeId =
+      documentTypes.find((t) => /legal|officiel|reglem/i.test(t.id) || /légal|officiel|réglem/i.test(t.label))?.id ||
+      documentTypes.find((t) => /veille/i.test(t.id))?.id ||
+      documentTypes[0]?.id ||
+      "legal-officiel";
+
+    try {
+      await addDocument({
+        name: cleanTitle,
+        type: legalTypeId,
+        version: item.date || "1.0",
+        owner: item.source || user?.name || "Veille Réglementaire",
+        tags: [
+          item.source,
+          isInsuranceItem(item) ? "Assurances" : "Conformité",
+          "Veille Officielle",
+        ].filter(Boolean),
+        url: docUrl,
+      });
+
+      toast({
+        title: "📁 Ajouté à la Gestion Documentaire",
+        description: `"${cleanTitle.substring(0, 55)}..." a été archivé dans /documents avec son lien officiel.`,
+      });
+    } catch {
+      toast({
+        variant: "destructive",
+        title: "Erreur d'archivage",
+        description: "Impossible d'ajouter ce document à la Gestion Documentaire pour le moment.",
+      });
+    }
   };
 
   const handleRefreshNews = async () => {
@@ -1602,7 +1666,7 @@ export default function DashboardPage() {
 
         {/* Flash Réglementaire Tunisie (JORT / CGA / BCT) */}
         {activeFlash && (
-          <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-rose-950 via-rose-900 to-slate-900 border border-rose-500/40 p-5 text-white shadow-xl shadow-rose-950/20 backdrop-blur-md animate-in fade-in slide-in-from-top-3 duration-500">
+          <div className="group/flash relative overflow-hidden rounded-2xl bg-gradient-to-r from-rose-950 via-rose-900 to-slate-900 border border-rose-500/40 p-5 text-white shadow-xl shadow-rose-950/20 backdrop-blur-md animate-in fade-in slide-in-from-top-3 duration-500">
             <div className="absolute top-0 right-0 -mt-8 -mr-8 w-40 h-40 bg-rose-500/20 rounded-full blur-3xl pointer-events-none" />
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 relative z-10">
               <div className="flex items-start gap-3.5">
@@ -1641,35 +1705,50 @@ export default function DashboardPage() {
               </div>
 
               <div className="flex items-center gap-2 flex-wrap flex-shrink-0 self-end lg:self-center">
-                {(activeFlash.openAccessUrl || activeFlash.url) && (
+                {/* Boutons révélés uniquement au survol de la souris sur le bandeau */}
+                <div className="flex items-center gap-1.5 flex-wrap opacity-0 pointer-events-none group-hover/flash:opacity-100 group-hover/flash:pointer-events-auto transition-all duration-200">
+                  {(activeFlash.openAccessUrl || activeFlash.url) && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => window.open(activeFlash.openAccessUrl || activeFlash.url, '_blank')}
+                      className="h-8 text-xs font-bold text-rose-200 hover:text-white hover:bg-rose-500/20 rounded-xl gap-1.5"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      {activeFlash.openAccessUrl ? 'Accès libre' : 'Consulter'}
+                    </Button>
+                  )}
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => window.open(activeFlash.openAccessUrl || activeFlash.url, '_blank')}
-                    className="h-8 text-xs font-bold text-rose-200 hover:text-white hover:bg-rose-500/20 rounded-xl gap-1.5"
+                    onClick={() => handleAddToRegulatoryWatch(activeFlash)}
+                    className="h-8 text-xs font-bold text-emerald-200 hover:text-white hover:bg-emerald-500/20 rounded-xl gap-1.5"
                   >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    {activeFlash.openAccessUrl ? 'Accès libre' : 'Consulter'}
+                    <PlusCircle className="h-3.5 w-3.5" />
+                    + Registre Veille
                   </Button>
-                )}
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => handleAddToRegulatoryWatch(activeFlash)}
-                  className="h-8 text-xs font-bold text-emerald-200 hover:text-white hover:bg-emerald-500/20 rounded-xl gap-1.5"
-                >
-                  <PlusCircle className="h-3.5 w-3.5" />
-                  + Registre Veille
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => handleAnalyzeInRegulatoryWatch(activeFlash)}
-                  className="h-8 text-xs font-bold text-indigo-200 hover:text-white hover:bg-indigo-500/20 rounded-xl gap-1.5"
-                >
-                  <BrainCircuit className="h-3.5 w-3.5" />
-                  Analyser (IA)
-                </Button>
+                  {isRegulatoryDocumentItem(activeFlash) && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => handleAddToDocumentManagement(activeFlash)}
+                      className="h-8 text-xs font-bold text-amber-200 hover:text-white hover:bg-amber-500/20 rounded-xl gap-1.5"
+                      title="Archiver ce document officiel dans Gestion Documentaire (/documents)"
+                    >
+                      <FolderPlus className="h-3.5 w-3.5" />
+                      + Gestion Doc.
+                    </Button>
+                  )}
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => handleAnalyzeInRegulatoryWatch(activeFlash)}
+                    className="h-8 text-xs font-bold text-indigo-200 hover:text-white hover:bg-indigo-500/20 rounded-xl gap-1.5"
+                  >
+                    <BrainCircuit className="h-3.5 w-3.5" />
+                    Analyser (IA)
+                  </Button>
+                </div>
                 <Button
                   size="sm"
                   onClick={() => handleConvertFlashToAlert(activeFlash)}
@@ -2807,6 +2886,20 @@ export default function DashboardPage() {
                             >
                               <BookmarkPlus className="h-3.5 w-3.5 text-amber-600" />
                             </Button>
+                            {isRegulatoryDocumentItem(item) && (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7 hover:bg-emerald-50 hover:text-emerald-600 rounded-full"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleAddToDocumentManagement(item);
+                                }}
+                                title="Archiver ce document dans Gestion Documentaire"
+                              >
+                                <FolderPlus className="h-3.5 w-3.5 text-emerald-600" />
+                              </Button>
+                            )}
                             <Button
                               variant="ghost"
                               size="icon"
@@ -3101,6 +3194,18 @@ export default function DashboardPage() {
                               <BookmarkPlus className="h-3 w-3 text-amber-600" />
                               + Registre Veille
                             </Button>
+                            {isRegulatoryDocumentItem(item) && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => handleAddToDocumentManagement(item)}
+                                className="h-7 px-2.5 text-xs font-bold text-emerald-700 hover:text-emerald-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 rounded-xl gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity"
+                                title="Archiver ce document officiel dans Gestion Documentaire (/documents)"
+                              >
+                                <FolderPlus className="h-3 w-3 text-emerald-600" />
+                                + Gestion Doc.
+                              </Button>
+                            )}
                             <Button
                               variant="ghost"
                               size="sm"

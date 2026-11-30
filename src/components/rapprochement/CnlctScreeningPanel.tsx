@@ -4,7 +4,8 @@ import React, { useState, useMemo, useEffect, useTransition } from "react";
 import {
   ShieldAlert, ShieldCheck, Search, RefreshCw, Upload, Download,
   ExternalLink, CheckCircle2, AlertTriangle, XCircle, FileSpreadsheet,
-  Building2, UserCheck, ArrowRight, Filter, Info, Eye, Zap, Check
+  Building2, UserCheck, ArrowRight, Filter, Info, Eye, Zap, Check,
+  Users, Calendar, ChevronLeft, ChevronRight, HelpCircle
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -21,6 +22,13 @@ import {
   type CnlctSanctionEntry,
   type CnlctSyncResult
 } from "@/app/(app)/regtools-diff/cnlct-actions";
+import { db, isFirebaseConfigured } from "@/lib/firebase";
+import {
+  extractUniqueClientsFromRegtoolsRows,
+  loadLatestRegtoolsSnapshot,
+  saveLatestRegtoolsSnapshot,
+  type LatestRegtoolsSnapshotMeta
+} from "@/lib/regtoolsLatestStore";
 
 // Algorithme Jaro-Winkler pour le calcul de similarité entre noms
 function getJaroSimilarity(s1: string, s2: string): number {
@@ -97,9 +105,17 @@ export interface CnlctScreeningMatch {
 
 interface CnlctScreeningPanelProps {
   savedReports: any[];
+  latestLiveRegtools?: {
+    rows: any[];
+    fileName?: string;
+    idCol?: string;
+  } | null;
 }
 
-export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({ savedReports }) => {
+export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
+  savedReports,
+  latestLiveRegtools = null,
+}) => {
   const { toast } = useToast();
   const { addIdentifiedRegulation } = useIdentifiedRegulations();
   const [isPending, startTransition] = useTransition();
@@ -112,9 +128,24 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({ savedR
   const [unXmlUrl, setUnXmlUrl] = useState<string>("https://scsanctions.un.org/resources/xml/fr/consolidated.xml");
   const [isLoadingLive, setIsLoadingLive] = useState(false);
 
+  // Dernier fichier RegTools indexé (Cloud Firestore ou fichier actif en session)
+  const [savedLatestClients, setSavedLatestClients] = useState<PortfolioClient[]>([]);
+  const [savedLatestMeta, setSavedLatestMeta] = useState<LatestRegtoolsSnapshotMeta | null>(null);
+  const [isLoadingLatestSnapshot, setIsLoadingLatestSnapshot] = useState(false);
+  const [isIndexingRegtools, setIsIndexingRegtools] = useState(false);
+
   // Recherche unitaire
   const [unitSearchQuery, setUnitSearchQuery] = useState("");
-  const [activeTab, setActiveTab] = useState<"cross" | "unit" | "sources">("cross");
+  const [activeTab, setActiveTab] = useState<"cross" | "unit" | "sources" | "clients">("cross");
+
+  // Périmètre de filtrage : par défaut TOUJOURS le dernier fichier RegTools le plus récent
+  const [selectedScope, setSelectedScope] = useState<"LATEST_REGTOOLS" | "ALL" | "CUSTOM">("LATEST_REGTOOLS");
+  const [customClients, setCustomClients] = useState<PortfolioClient[]>([]);
+
+  // Navigation dans la liste des clients
+  const [clientSearchQuery, setClientSearchQuery] = useState("");
+  const [clientCurrentPage, setClientCurrentPage] = useState(1);
+  const CLIENTS_PER_PAGE = 40;
 
   // Filtrage portefeuille
   const [isScreening, setIsScreening] = useState(false);
@@ -128,7 +159,7 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({ savedR
     const map = new Map<string, PortfolioClient>();
 
     savedReports.forEach((report: any) => {
-      const month = report.monthKey || "Rapport";
+      const month = report.monthLabel || report.monthKey || "Rapport";
       const pType = report.reconciliationType || "NS";
 
       const processRows = (rows: any[], idKey: string, nameKey: string, agKey: string, portfolioTag: string) => {
@@ -180,6 +211,229 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({ savedR
 
     return Array.from(map.values());
   }, [savedReports]);
+
+  // Chargement automatique depuis Firestore du DERNIER fichier RegTools le plus récent
+  useEffect(() => {
+    let cancelled = false;
+    if (!isFirebaseConfigured || !db) return;
+    setIsLoadingLatestSnapshot(true);
+    loadLatestRegtoolsSnapshot(db)
+      .then(({ meta, clients }) => {
+        if (cancelled) return;
+        if (meta) setSavedLatestMeta(meta);
+        if (clients.length > 0) setSavedLatestClients(clients);
+      })
+      .catch((err) => {
+        console.warn("[CNLCT] Impossible de charger le dernier snapshot RegTools:", err);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingLatestSnapshot(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Clients extraits du fichier RegTools actif en session (priorité absolue si chargé)
+  const liveRegtoolsClients: PortfolioClient[] = useMemo(() => {
+    if (!latestLiveRegtools?.rows || latestLiveRegtools.rows.length === 0) return [];
+    return extractUniqueClientsFromRegtoolsRows(
+      latestLiveRegtools.rows,
+      latestLiveRegtools.fileName || "Fichier RegTools en session",
+      latestLiveRegtools.idCol
+    );
+  }, [latestLiveRegtools]);
+
+  // Dernier fichier RegTools disponible (session active en priorité, sinon dernier snapshot Firestore)
+  const latestRegtoolsClients: PortfolioClient[] = useMemo(() => {
+    return liveRegtoolsClients.length > 0 ? liveRegtoolsClients : savedLatestClients;
+  }, [liveRegtoolsClients, savedLatestClients]);
+
+  const latestRegtoolsInfo = useMemo(() => {
+    if (liveRegtoolsClients.length > 0) {
+      return {
+        fileName: latestLiveRegtools?.fileName || "Fichier RegTools en session",
+        dateLabel: "Session active",
+        count: liveRegtoolsClients.length,
+        isLiveSession: true,
+      };
+    }
+    if (savedLatestMeta && savedLatestClients.length > 0) {
+      const formattedDate = (() => {
+        try {
+          return new Date(savedLatestMeta.uploadedAt).toLocaleDateString("fr-FR", {
+            day: "2-digit",
+            month: "2-digit",
+            year: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+          });
+        } catch {
+          return savedLatestMeta.uploadedAt;
+        }
+      })();
+      return {
+        fileName: savedLatestMeta.fileName,
+        dateLabel: formattedDate,
+        count: savedLatestClients.length,
+        isLiveSession: false,
+      };
+    }
+    return null;
+  }, [liveRegtoolsClients, latestLiveRegtools, savedLatestMeta, savedLatestClients]);
+
+  // Si aucun fichier RegTools récent n'a encore été indexé mais que l'historique existe, basculer automatiquement
+  useEffect(() => {
+    if (latestRegtoolsClients.length > 0) {
+      setSelectedScope((prev) => (prev === "CUSTOM" ? prev : "LATEST_REGTOOLS"));
+    } else if (!isLoadingLatestSnapshot && portfolioClients.length > 0) {
+      setSelectedScope((prev) => (prev === "LATEST_REGTOOLS" ? "ALL" : prev));
+    }
+  }, [latestRegtoolsClients.length, isLoadingLatestSnapshot, portfolioClients.length]);
+
+  // Portefeuille actif selon le périmètre sélectionné (toujours le dernier fichier RegTools par défaut)
+  const activePortfolioClients: PortfolioClient[] = useMemo(() => {
+    if (selectedScope === "CUSTOM" && customClients.length > 0) {
+      return customClients;
+    }
+    if (selectedScope === "LATEST_REGTOOLS") {
+      return latestRegtoolsClients;
+    }
+    return portfolioClients;
+  }, [selectedScope, customClients, latestRegtoolsClients, portfolioClients]);
+
+  // Uploader et enregistrer immédiatement le dernier fichier RegTools dans Firestore
+  const handleUploadLatestRegtoolsFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIsIndexingRegtools(true);
+
+    const reader = new FileReader();
+    reader.onload = async (evt) => {
+      try {
+        const buf = evt.target?.result;
+        const workbook = XLSX.read(buf, { type: "array" });
+        const sheetName = workbook.SheetNames[0];
+        const rows: any[] = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { defval: "" });
+        const extracted = extractUniqueClientsFromRegtoolsRows(rows, file.name);
+
+        if (extracted.length === 0) {
+          toast({
+            variant: "destructive",
+            title: "Fichier RegTools non reconnu",
+            description: "Aucune colonne de nom / identifiant client trouvée dans ce fichier.",
+          });
+          return;
+        }
+
+        setSavedLatestClients(extracted);
+        setSelectedScope("LATEST_REGTOOLS");
+
+        if (isFirebaseConfigured && db) {
+          const meta = await saveLatestRegtoolsSnapshot(db, rows, file.name);
+          if (meta) setSavedLatestMeta(meta);
+        } else {
+          setSavedLatestMeta({
+            fileName: file.name,
+            uploadedAt: new Date().toISOString(),
+            totalRows: rows.length,
+            totalClients: extracted.length,
+            chunkCount: 1,
+          });
+        }
+
+        toast({
+          title: "✅ Dernier fichier RegTools indexé",
+          description: `${extracted.length.toLocaleString("fr-FR")} clients uniques issus de "${file.name}" sont désormais utilisés par défaut pour le cross-filtrage CNLCT.`,
+        });
+      } catch (err: any) {
+        toast({
+          variant: "destructive",
+          title: "Erreur d'import RegTools",
+          description: err?.message || "Impossible de lire ce fichier Excel/CSV.",
+        });
+      } finally {
+        setIsIndexingRegtools(false);
+        e.target.value = "";
+      }
+    };
+    reader.readAsArrayBuffer(file);
+  };
+
+  // Import ad-hoc d'un fichier client dédié (.xlsx, .csv)
+  const handleCustomClientsUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      try {
+        const bstr = evt.target?.result;
+        const workbook = XLSX.read(bstr, { type: "binary" });
+        const sheetName = workbook.SheetNames[0];
+        const rows: any[] = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { defval: "" });
+
+        const mapped: PortfolioClient[] = [];
+        const seen = new Set<string>();
+
+        rows.forEach((row, idx) => {
+          let rawName = "";
+          let rawId = "";
+          let rawAg = "";
+
+          for (const [k, v] of Object.entries(row)) {
+            const kl = k.toLowerCase();
+            if (/nom|client|souscripteur|adherent/i.test(kl) && !/num|n_|n°/i.test(kl) && !rawName) {
+              rawName = String(v ?? "").trim();
+            } else if (/identifiant|cin|matricule|police|contrat/i.test(kl) && !rawId) {
+              rawId = String(v ?? "").trim();
+            } else if (/agence|gestionnaire|canal/i.test(kl) && !rawAg) {
+              rawAg = String(v ?? "").trim();
+            }
+          }
+
+          if (rawName) {
+            const norm = normalizeScreeningName(rawName);
+            const key = `${norm}_${rawId}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              mapped.push({
+                identifiant: rawId || `LIGNE-${idx + 1}`,
+                name: rawName,
+                normName: norm,
+                agence: rawAg || "Non spécifiée",
+                portfolio: "IMPORT_EXTERNE",
+                monthKey: file.name,
+              });
+            }
+          }
+        });
+
+        if (mapped.length === 0) {
+          toast({
+            variant: "destructive",
+            title: "Aucun client détecté",
+            description: "Le fichier ne semble pas contenir de colonne de nom de client.",
+          });
+          return;
+        }
+
+        setCustomClients(mapped);
+        setSelectedScope("CUSTOM");
+        toast({
+          title: "📁 Fichier Clients Importé",
+          description: `${mapped.length.toLocaleString("fr-FR")} clients uniques chargés depuis "${file.name}" pour le cross-filtrage.`,
+        });
+      } catch (err) {
+        toast({
+          variant: "destructive",
+          title: "Erreur lecture fichier",
+          description: "Format de fichier non pris en charge.",
+        });
+      }
+    };
+    reader.readAsBinaryString(file);
+  };
 
   // Chargement initial ou synchronisation live
   const handleSyncLiveCnlct = async () => {
@@ -284,7 +538,7 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({ savedR
       return;
     }
 
-    if (portfolioClients.length === 0) {
+    if (activePortfolioClients.length === 0) {
       toast({
         variant: "destructive",
         title: "Aucun client à filtrer",
@@ -297,7 +551,7 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({ savedR
     setTimeout(() => {
       const matches: CnlctScreeningMatch[] = [];
 
-      for (const client of portfolioClients) {
+      for (const client of activePortfolioClients) {
         if (!client.normName || client.normName.length < 3) continue;
 
         for (const sanction of cnlctEntries) {
@@ -353,7 +607,7 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({ savedR
 
       toast({
         title: "🛡️ Cross-Filtrage Terminé",
-        description: `${portfolioClients.length} clients MAE comparés à ${cnlctEntries.length} entités CNLCT : ${matches.length} alerte(s) potentielle(s) identifiée(s).`,
+        description: `${activePortfolioClients.length.toLocaleString("fr-FR")} clients MAE comparés à ${cnlctEntries.length.toLocaleString("fr-FR")} entités CNLCT : ${matches.length} alerte(s) potentielle(s) identifiée(s).`,
       });
     }, 150);
   };
@@ -462,6 +716,23 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({ savedR
       return normFullName.includes(q) || normDesc.includes(q) || entry.id.includes(q);
     });
   }, [cnlctEntries, unitSearchQuery]);
+
+  // Filtrage et pagination pour la liste des clients du portefeuille
+  const searchedPortfolioClients = useMemo(() => {
+    if (!clientSearchQuery.trim()) return activePortfolioClients;
+    const q = clientSearchQuery.toLowerCase();
+    return activePortfolioClients.filter(c =>
+      c.name.toLowerCase().includes(q) ||
+      c.identifiant.toLowerCase().includes(q) ||
+      c.agence.toLowerCase().includes(q)
+    );
+  }, [activePortfolioClients, clientSearchQuery]);
+
+  const totalClientPages = Math.max(1, Math.ceil(searchedPortfolioClients.length / CLIENTS_PER_PAGE));
+  const paginatedClients = useMemo(() => {
+    const start = (clientCurrentPage - 1) * CLIENTS_PER_PAGE;
+    return searchedPortfolioClients.slice(start, start + CLIENTS_PER_PAGE);
+  }, [searchedPortfolioClients, clientCurrentPage]);
 
   return (
     <div className="space-y-6">
@@ -585,12 +856,54 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({ savedR
             <div className="p-3 bg-blue-50 dark:bg-blue-950/40 text-blue-600 rounded-xl">
               <Building2 className="h-5 w-5" />
             </div>
-            <div>
-              <p className="text-[10px] font-black uppercase tracking-wider text-slate-400">Portefeuille Clients MAE</p>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <p className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                  {selectedScope === "LATEST_REGTOOLS" ? "Dernier RegTools Actif" : "Portefeuille Analysé"}
+                </p>
+                <TooltipProvider>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <button type="button" className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
+                        <HelpCircle className="h-3 w-3" />
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent side="top" className="max-w-xs text-xs p-3 space-y-1">
+                      <p className="font-bold text-slate-900 dark:text-white">Origine des {activePortfolioClients.length.toLocaleString("fr-FR")} clients :</p>
+                      <p className="text-slate-600 dark:text-slate-300">
+                        {selectedScope === "LATEST_REGTOOLS"
+                          ? latestRegtoolsInfo
+                            ? `Base globale RegTools la plus récente : "${latestRegtoolsInfo.fileName}" (${latestRegtoolsInfo.dateLabel}).`
+                            : "Aucun export global RegTools indexé pour le moment. Chargez le dernier fichier RegTools ci-dessous."
+                          : selectedScope === "CUSTOM"
+                            ? `Fichier client brut importé (${customClients.length.toLocaleString("fr-FR")} lignes).`
+                            : `Fiches en écart des rapprochements historiques enregistrés (${portfolioClients.length.toLocaleString("fr-FR")} dossiers).`}
+                      </p>
+                    </TooltipContent>
+                  </Tooltip>
+                </TooltipProvider>
+              </div>
               <p className="text-xl font-black text-slate-900 dark:text-white">
-                {portfolioClients.length.toLocaleString("fr-FR")}
+                {isLoadingLatestSnapshot && selectedScope === "LATEST_REGTOOLS" && activePortfolioClients.length === 0
+                  ? "..."
+                  : activePortfolioClients.length.toLocaleString("fr-FR")}
               </p>
-              <p className="text-[10px] text-blue-600 font-bold">Souscripteurs uniques chargés</p>
+              <p
+                className="text-[10px] text-blue-600 font-bold truncate max-w-[180px]"
+                title={
+                  selectedScope === "LATEST_REGTOOLS" && latestRegtoolsInfo
+                    ? `${latestRegtoolsInfo.fileName} (${latestRegtoolsInfo.dateLabel})`
+                    : undefined
+                }
+              >
+                {selectedScope === "LATEST_REGTOOLS"
+                  ? latestRegtoolsInfo
+                    ? `${latestRegtoolsInfo.fileName}`
+                    : "Dernier RegTools à indexer"
+                  : selectedScope === "CUSTOM"
+                    ? "Fichier externe importé"
+                    : "Écarts historiques (secours)"}
+              </p>
             </div>
           </CardContent>
         </Card>
@@ -626,6 +939,88 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({ savedR
         </Card>
       </div>
 
+      {/* ── BARRE DE SÉLECTION DU PÉRIMÈTRE (TOUJOURS LE DERNIER REGTOOLS PAR DÉFAUT) ── */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200/70 dark:border-slate-800 shadow-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+            <Filter className="h-3.5 w-3.5 text-indigo-500" />
+            Source du Cross-Filtrage :
+          </span>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSelectedScope("LATEST_REGTOOLS")}
+              className={cn(
+                "px-3 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5",
+                selectedScope === "LATEST_REGTOOLS"
+                  ? "bg-indigo-600 text-white shadow-xs"
+                  : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200"
+              )}
+              title={latestRegtoolsInfo ? `${latestRegtoolsInfo.fileName} (${latestRegtoolsInfo.dateLabel})` : "Dernier fichier RegTools global"}
+            >
+              <span>🎯 Dernier fichier RegTools ({latestRegtoolsClients.length.toLocaleString("fr-FR")})</span>
+              {latestRegtoolsInfo && (
+                <span className={cn("text-[10px] opacity-80 hidden md:inline", selectedScope === "LATEST_REGTOOLS" ? "text-indigo-100" : "text-slate-400")}>
+                  • {latestRegtoolsInfo.dateLabel}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSelectedScope("ALL")}
+              className={cn(
+                "px-3 py-1.5 text-xs font-bold rounded-xl transition-all",
+                selectedScope === "ALL"
+                  ? "bg-indigo-600 text-white shadow-xs"
+                  : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200"
+              )}
+            >
+              🗂️ Écarts historiques ({portfolioClients.length.toLocaleString("fr-FR")})
+            </button>
+
+            {customClients.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedScope("CUSTOM")}
+                className={cn(
+                  "px-3 py-1.5 text-xs font-bold rounded-xl transition-all",
+                  selectedScope === "CUSTOM"
+                    ? "bg-emerald-600 text-white shadow-xs"
+                    : "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300"
+                )}
+              >
+                📁 Fichier Externe ({customClients.length.toLocaleString("fr-FR")})
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="cursor-pointer inline-flex items-center gap-1.5 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-200 text-xs font-bold rounded-xl h-8 px-3 transition-colors shadow-2xs">
+            <RefreshCw className={cn("h-3.5 w-3.5 text-indigo-600", isIndexingRegtools && "animate-spin")} />
+            <span>{isIndexingRegtools ? "Indexation..." : "Indexer / MàJ Dernier RegTools (.xlsx/.csv)"}</span>
+            <input
+              type="file"
+              accept=".xlsx, .xls, .csv"
+              className="hidden"
+              onChange={handleUploadLatestRegtoolsFile}
+            />
+          </label>
+          <label className="cursor-pointer inline-flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold rounded-xl h-8 px-3 transition-colors shadow-2xs">
+            <Upload className="h-3.5 w-3.5 text-slate-500" />
+            <span>Fichier ponctuel</span>
+            <input
+              type="file"
+              accept=".xlsx, .xls, .csv"
+              className="hidden"
+              onChange={handleCustomClientsUpload}
+            />
+          </label>
+        </div>
+      </div>
+
       {/* ── TABS DE NAVIGATION ── */}
       <Tabs value={activeTab} onValueChange={(v: any) => setActiveTab(v)} className="space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b pb-2">
@@ -633,6 +1028,10 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({ savedR
             <TabsTrigger value="cross" className="rounded-xl text-xs font-bold gap-1.5">
               <ShieldAlert className="h-3.5 w-3.5" />
               Filtrage Portefeuille ({screeningMatches.length})
+            </TabsTrigger>
+            <TabsTrigger value="clients" className="rounded-xl text-xs font-bold gap-1.5">
+              <Users className="h-3.5 w-3.5" />
+              Clients Analysés ({activePortfolioClients.length.toLocaleString("fr-FR")})
             </TabsTrigger>
             <TabsTrigger value="unit" className="rounded-xl text-xs font-bold gap-1.5">
               <Search className="h-3.5 w-3.5" />
@@ -683,7 +1082,7 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({ savedR
                 </h3>
                 <p className="text-xs text-slate-500">
                   {cnlctEntries.length > 0
-                    ? `La liste officielle CNLCT (${cnlctEntries.length} entités) est prête. Cliquez sur le bouton pour comparer les ${portfolioClients.length} clients uniques du portefeuille.`
+                    ? `La liste officielle CNLCT (${cnlctEntries.length.toLocaleString("fr-FR")} entités) est prête. Cliquez sur le bouton pour comparer les ${activePortfolioClients.length.toLocaleString("fr-FR")} clients${latestRegtoolsInfo && selectedScope === "LATEST_REGTOOLS" ? ` du dernier fichier RegTools (${latestRegtoolsInfo.fileName})` : " du périmètre actif"}.`
                     : "Pour commencer, cliquez sur 'Synchroniser cnlct.tn' ou importez le fichier .xlsx officiel."}
                 </p>
               </div>
@@ -1007,6 +1406,122 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({ savedR
               </div>
             </div>
           </Card>
+        </TabsContent>
+
+        {/* ── TAB 4 : EXPLORATEUR DE CLIENTS DU PORTEFEUILLE ── */}
+        <TabsContent value="clients" className="space-y-4 m-0">
+          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="flex items-center gap-2 p-3 rounded-xl bg-blue-50/60 dark:bg-blue-950/30 border border-blue-100 dark:border-blue-900 text-xs text-blue-900 dark:text-blue-200">
+              <Info className="h-4 w-4 shrink-0 text-blue-600" />
+              <p>
+                <strong>Origine des {activePortfolioClients.length.toLocaleString("fr-FR")} dossiers :</strong>{" "}
+                {selectedScope === "LATEST_REGTOOLS"
+                  ? latestRegtoolsInfo
+                    ? `Base globale issue du dernier fichier RegTools indexé ("${latestRegtoolsInfo.fileName}" • ${latestRegtoolsInfo.dateLabel}).`
+                    : "Aucun fichier RegTools récent n'a encore été indexé : cliquez sur « Indexer / MàJ Dernier RegTools » ci-dessus pour l'enregistrer durablement."
+                  : selectedScope === "CUSTOM"
+                    ? "Clients extraits du fichier externe importé ponctuellement."
+                    : "Souscripteurs et assurés présentant un écart (fiches manquantes KYC ou homonymies) dans l'historique des rapprochements enregistrés."}
+              </p>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="relative flex-1">
+                <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <Input
+                  placeholder="Rechercher par nom de client, identifiant / CIN, ou agence..."
+                  value={clientSearchQuery}
+                  onChange={(e) => {
+                    setClientSearchQuery(e.target.value);
+                    setClientCurrentPage(1);
+                  }}
+                  className="pl-9 bg-slate-50 dark:bg-slate-950 border-none rounded-xl h-10 text-xs font-medium"
+                />
+              </div>
+              <div className="text-xs text-slate-400 font-bold">
+                {searchedPortfolioClients.length.toLocaleString("fr-FR")} résultat{searchedPortfolioClients.length > 1 ? "s" : ""}
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-800/60 text-[10px] font-black uppercase text-slate-400 border-b border-slate-100 dark:border-slate-800">
+                  <tr>
+                    <th className="p-3">#</th>
+                    <th className="p-3">Nom & Prénom du Client</th>
+                    <th className="p-3">Identifiant / CIN</th>
+                    <th className="p-3">Agence</th>
+                    <th className="p-3">Portefeuille</th>
+                    <th className="p-3">Rapport Source</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-medium">
+                  {paginatedClients.map((client, idx) => (
+                    <tr key={`${client.identifiant}_${client.normName}_${idx}`} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
+                      <td className="p-3 text-[10px] text-slate-400 font-mono">
+                        {(clientCurrentPage - 1) * CLIENTS_PER_PAGE + idx + 1}
+                      </td>
+                      <td className="p-3 font-bold text-slate-900 dark:text-white">
+                        {client.name}
+                      </td>
+                      <td className="p-3 font-mono text-slate-600 dark:text-slate-300">
+                        {client.identifiant}
+                      </td>
+                      <td className="p-3 text-slate-500">
+                        {client.agence}
+                      </td>
+                      <td className="p-3">
+                        <Badge variant="outline" className="text-[9px] font-bold">
+                          {client.portfolio}
+                        </Badge>
+                      </td>
+                      <td className="p-3 text-[11px] text-slate-400 font-mono">
+                        {client.monthKey}
+                      </td>
+                    </tr>
+                  ))}
+                  {paginatedClients.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="p-8 text-center text-slate-400 italic">
+                        Aucun client ne correspond à votre recherche "{clientSearchQuery}".
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Pagination */}
+            {totalClientPages > 1 && (
+              <div className="flex items-center justify-between p-3 border-t border-slate-100 dark:border-slate-800 text-xs">
+                <span className="text-slate-400 font-bold">
+                  Page {clientCurrentPage} sur {totalClientPages} ({searchedPortfolioClients.length.toLocaleString("fr-FR")} clients)
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={clientCurrentPage <= 1}
+                    onClick={() => setClientCurrentPage(p => Math.max(1, p - 1))}
+                    className="h-8 rounded-xl text-xs gap-1"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" /> Précédent
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={clientCurrentPage >= totalClientPages}
+                    onClick={() => setClientCurrentPage(p => Math.min(totalClientPages, p + 1))}
+                    className="h-8 rounded-xl text-xs gap-1"
+                  >
+                    Suivant <ChevronRight className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
         </TabsContent>
       </Tabs>
     </div>
