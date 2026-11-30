@@ -2698,19 +2698,6 @@ export default function DashboardPage() {
                   <div className="flex items-center gap-1">
                     <Button
                       variant="ghost"
-                      size="sm"
-                      className={cn(
-                        "h-7 px-2 text-[9px] font-black uppercase gap-1.5 transition-all active:scale-95",
-                        newsSummary && isBriefingExpanded ? "bg-primary/20 text-primary border border-primary/20" : "hover:bg-primary/10 text-primary/70 hover:text-primary"
-                      )}
-                      onClick={(e) => { e.stopPropagation(); handleSummarizeNews(); }}
-                      disabled={isSummarizing || displayableNews.length === 0}
-                    >
-                      <Sparkles className={cn("h-3 w-3", isSummarizing && "animate-pulse")} />
-                      {isSummarizing ? "Analyse..." : newsSummary ? (isBriefingExpanded ? "Masquer Briefing" : "Voir Briefing") : "Briefing IA"}
-                    </Button>
-                    <Button
-                      variant="ghost"
                       size="icon"
                       className="h-8 w-8 hover:bg-primary/10 text-primary transition-all active:scale-95"
                       onClick={(e) => { e.stopPropagation(); handleRefreshNews(); }}
@@ -2775,25 +2762,6 @@ export default function DashboardPage() {
                 </div>
               </CardHeader>
               <CardContent className="p-0">
-                {newsSummary && isBriefingExpanded && (
-                  <div className="px-6 py-4 bg-primary/5 border-b border-primary/10 animate-in fade-in slide-in-from-top-2 duration-500 relative">
-                    <div className="flex items-center justify-between gap-2 mb-2">
-                      <div className="flex items-center gap-2">
-                        <BrainCircuit className="h-3 w-3 text-primary" />
-                        <span className="text-[10px] font-black uppercase tracking-wider text-primary">Briefing Stratégique IA</span>
-                      </div>
-                      <button
-                        onClick={(e) => { e.stopPropagation(); setIsBriefingExpanded(false); }}
-                        className="text-slate-400 hover:text-primary transition-colors p-1"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    </div>
-                    <div className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-400 whitespace-pre-line font-medium italic">
-                      {newsSummary}
-                    </div>
-                  </div>
-                )}
                 <div className="divide-y divide-slate-50 dark:divide-slate-800">
                   {filteredNews.slice(0, 4).map((item) => {
                     const isInsurance = isInsuranceItem(item);
