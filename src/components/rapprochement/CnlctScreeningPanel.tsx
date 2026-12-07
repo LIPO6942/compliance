@@ -694,10 +694,6 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
           }
         }
 
-        const rawWords = cName.split(" ");
-        let clientParts: string[] | null = null;
-        let clientPartMasks: number[] | null = null;
-
         // 2. Recherche approximative filtrée par bitmask
         for (let si = 0; si < precompSanctions.length; si++) {
           const ps = precompSanctions[si];
@@ -732,43 +728,7 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
             }
           }
 
-          if (bestScore < 85 && ps.parts.length > 0) {
-            if (clientParts === null) {
-              clientParts = rawWords.filter((w) => w.length >= 3);
-              clientPartMasks = clientParts.map(computeCharMask);
-            }
-            if (clientParts.length >= 2) {
-              let sharedWords = 0;
-              for (let wi = 0; wi < clientParts.length; wi++) {
-                const cp = clientParts[wi];
-                const cpMask = clientPartMasks![wi];
-                let wordMatched = false;
-                for (let sj = 0; sj < ps.parts.length; sj++) {
-                  const sp = ps.parts[sj];
-                  if (cp === sp) {
-                    wordMatched = true;
-                    break;
-                  }
-                  const minWL = Math.min(cp.length, sp.length);
-                  const maxWL = Math.max(cp.length, sp.length);
-                  if (minWL / maxWL >= 0.8 && popcount32(cpMask & ps.partMasks[sj]) >= Math.max(2, minWL - 2)) {
-                    if (getJaroWinklerSimilarity(cp, sp) > 0.92) {
-                      wordMatched = true;
-                      break;
-                    }
-                  }
-                }
-                if (wordMatched) sharedWords++;
-              }
-              const overlapScore = Math.round((sharedWords / clientParts.length) * 95);
-              if (overlapScore > bestScore) {
-                bestScore = overlapScore;
-                matchedVariant = `Concordance multi-mots (${sharedWords}/${clientParts.length})`;
-              }
-            }
-          }
-
-          if (bestScore >= 78) {
+          if (bestScore >= 85) {
             matches.push({
               client,
               sanction: ps.entry,
