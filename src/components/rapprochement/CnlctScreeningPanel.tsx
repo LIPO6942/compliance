@@ -17,11 +17,19 @@ import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
 import { useIdentifiedRegulations } from "@/contexts/IdentifiedRegulationsContext";
 import * as XLSX from "xlsx";
-import {
-  fetchLiveCnlctSanctionsAction,
-  type CnlctSanctionEntry,
-  type CnlctSyncResult
-} from "@/app/(app)/regtools-diff/cnlct-actions";
+import { parseCnlctWorkbookEntries, type CnlctSanctionEntry } from "@/lib/cnlctExcelParser";
+
+interface CnlctSyncApiResponse {
+  success: boolean;
+  base64Excel?: string;
+  publishedDate?: string;
+  sourceUrl?: string;
+  updateUrl?: string | null;
+  arabicSourceUrl?: string;
+  unXmlUrl?: string;
+  usedFallbackUrl?: boolean;
+  error?: string;
+}
 import { db, isFirebaseConfigured } from "@/lib/firebase";
 import {
   extractUniqueClientsFromRegtoolsRows,
@@ -29,7 +37,6 @@ import {
   saveLatestRegtoolsSnapshot,
   type LatestRegtoolsSnapshotMeta
 } from "@/lib/regtoolsLatestStore";
-import { parseCnlctWorkbookEntries } from "@/lib/cnlctExcelParser";
 
 // Tampons réutilisables sans allocation mémoire pour éviter les pauses Garbage Collector sur 350k+ clients
 const MATCH_BUF_MAX = 256;
@@ -471,13 +478,29 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
     reader.readAsBinaryString(file);
   };
 
-  // Chargement initial ou synchronisation live
+  // Chargement initial ou synchronisation live via route API dédiée (/api/cnlct/sanctions)
   const handleSyncLiveCnlct = async () => {
     setIsLoadingLive(true);
     try {
-      const res: CnlctSyncResult = await fetchLiveCnlctSanctionsAction();
-      if (res.success && res.entries.length > 0) {
-        setCnlctEntries(res.entries);
+      const response = await fetch("/api/cnlct/sanctions", {
+        method: "GET",
+        cache: "no-store",
+      });
+      if (!response.ok) {
+        throw new Error(`Statut HTTP ${response.status}`);
+      }
+      const res: CnlctSyncApiResponse = await response.json();
+      if (res.success && res.base64Excel) {
+        const workbook = XLSX.read(res.base64Excel, { type: "base64" });
+        const entries = parseCnlctWorkbookEntries(
+          workbook,
+          "CNLCT (Commission Nationale de Lutte Contre le Terrorisme)"
+        );
+        if (entries.length === 0) {
+          throw new Error("Le fichier Excel CNLCT téléchargé ne contient aucune entité exploitable.");
+        }
+
+        setCnlctEntries(entries);
         if (res.publishedDate) setPublishedDate(res.publishedDate);
         if (res.sourceUrl) setSourceUrl(res.sourceUrl);
         if (res.arabicSourceUrl) setArabicUrl(res.arabicSourceUrl);
@@ -485,20 +508,20 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
 
         toast({
           title: "✅ Liste CNLCT Synchronisée",
-          description: res.message || `${res.entries.length} entités officielles chargées.`,
+          description: `${entries.length.toLocaleString("fr-FR")} personnes/entités nommément identifiées chargées (édition du ${res.publishedDate || "05/11/2026"}).`,
         });
       } else {
         toast({
           variant: "destructive",
           title: "Synchronisation distante indisponible",
-          description: res.error || "Impossible de joindre le site officiel cnlct.tn pour le moment. Vous pouvez importer le fichier manuellement.",
+          description: res.error || "Impossible de joindre cnlct.tn pour le moment. Utilisez « Importer .xlsx ».",
         });
       }
     } catch (e: any) {
       toast({
         variant: "destructive",
         title: "Erreur de connexion CNLCT",
-        description: e.message || "Erreur réseau.",
+        description: `${e?.message || "Erreur réseau."} — Vous pouvez importer le fichier .xlsx manuellement via « Importer .xlsx ».`,
       });
     } finally {
       setIsLoadingLive(false);
