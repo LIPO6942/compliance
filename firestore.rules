@@ -94,6 +94,9 @@ service cloud.firestore {
     match /upcomingSessions/{document=**} {
       allow read, write: if true;
     }
+    match /annualTrainingParticipants/{document=**} {
+      allow read, write: if true;
+    }
     match /documentData/{document=**} {
       allow read, write: if true;
     }
@@ -163,6 +166,16 @@ service cloud.firestore {
     // REGTOOLS LATEST - Dernier fichier RegTools pour cross-filtrage CNLCT
     // ============================================
     match /regtoolsLatest/{document=**} {
+      allow read, write: if true;
+    }
+
+    // ============================================
+    // REGTOOLS & COMPLIANCE SETTINGS - Surcharges agences & validations multi-ID
+    // ============================================
+    match /regtoolsSettings/{document=**} {
+      allow read, write: if true;
+    }
+    match /complianceSettings/{document=**} {
       allow read, write: if true;
     }
 

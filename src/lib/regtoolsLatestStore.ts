@@ -110,21 +110,27 @@ export async function saveLatestRegtoolsSnapshot(
     chunks.push(tuples.slice(i, i + CHUNK_SIZE));
   }
 
-  // Nettoyer les anciens chunks
+  // Nettoyer les anciens chunks par paquets de 15
   const oldSnap = await getDocs(collection(db, "regtoolsLatest", "master", "chunks"));
   if (!oldSnap.empty) {
-    await Promise.all(oldSnap.docs.map((d) => deleteDoc(d.ref)));
+    const oldDocs = oldSnap.docs;
+    for (let i = 0; i < oldDocs.length; i += 15) {
+      await Promise.all(oldDocs.slice(i, i + 15).map((d) => deleteDoc(d.ref)));
+    }
   }
 
-  // Écrire les nouveaux chunks en parallèle
-  await Promise.all(
-    chunks.map((chunk, idx) =>
-      setDoc(doc(db, "regtoolsLatest", "master", "chunks", `chunk_${idx}`), {
-        index: idx,
-        rows: JSON.stringify(chunk),
+  // Écrire les nouveaux chunks par paquets de 10 pour éviter la saturation Firestore sur gros fichiers (>300k lignes)
+  for (let i = 0; i < chunks.length; i += 10) {
+    await Promise.all(
+      chunks.slice(i, i + 10).map((chunk, offset) => {
+        const idx = i + offset;
+        return setDoc(doc(db, "regtoolsLatest", "master", "chunks", `chunk_${idx}`), {
+          index: idx,
+          rows: JSON.stringify(chunk),
+        });
       })
-    )
-  );
+    );
+  }
 
   const meta: LatestRegtoolsSnapshotMeta = {
     fileName: fileName || "Export RegTools",

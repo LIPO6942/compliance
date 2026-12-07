@@ -3807,55 +3807,62 @@ export default function RegtoolsDiffPage() {
         regtoolsKPIs: kpis
       };
 
-      // 1. Save to Firestore
+      // 1. Save to Firestore (non bloquant pour permettre la sauvegarde locale de secours si permissions insuffisantes)
+      let savedTypeInFirestore = false;
       if (isFirebaseConfigured && db) {
-        const { doc, setDoc, collection, getDocs, deleteDoc } = await import("firebase/firestore");
-        
-        // Clean up old chunks
-        const oldDetailsDocs = await getDocs(collection(db, "regtoolsHistory", targetMonthKey, "details"));
-        const deletePromises: Promise<any>[] = [];
-        oldDetailsDocs.forEach(docSnap => {
-          deletePromises.push(deleteDoc(docSnap.ref));
-        });
-        await Promise.all(deletePromises);
-
-        // Save chunks
-        const missingChunks = chunkArray(minifiedMissing, 1000);
-        const similarChunks = chunkArray(minifiedSimilar, 1000);
-
-        for (let i = 0; i < missingChunks.length; i++) {
-          await setDoc(doc(db, "regtoolsHistory", targetMonthKey, "details", `missing_${i}`), {
-            type: "missing",
-            index: i,
-            rows: JSON.stringify(missingChunks[i])
+        try {
+          const { doc, setDoc, collection, getDocs, deleteDoc } = await import("firebase/firestore");
+          
+          // Clean up old chunks
+          const oldDetailsDocs = await getDocs(collection(db, "regtoolsHistory", targetMonthKey, "details"));
+          const deletePromises: Promise<any>[] = [];
+          oldDetailsDocs.forEach(docSnap => {
+            deletePromises.push(deleteDoc(docSnap.ref));
           });
-        }
+          await Promise.all(deletePromises);
 
-        for (let i = 0; i < similarChunks.length; i++) {
-          await setDoc(doc(db, "regtoolsHistory", targetMonthKey, "details", `similar_${i}`), {
-            type: "similar",
-            index: i,
-            rows: JSON.stringify(similarChunks[i])
-          });
-        }
+          // Save chunks
+          const missingChunks = chunkArray(minifiedMissing, 1000);
+          const similarChunks = chunkArray(minifiedSimilar, 1000);
 
-        // Save main doc
-        const firestoreMainPayload = {
-          monthKey: targetMonthKey,
-          monthLabel,
-          fileNameNS: fileObj.name,
-          fileNameRegtools: files.regtools ? files.regtools.name : "",
-          savedAt: reportPayload.savedAt,
-          globalStats: reportPayload.globalStats,
-          agencyStats: reportPayload.agencyStats,
-          columnsNS: reportPayload.columnsNS,
-          mapping: reportPayload.mapping,
-          hasSubCollectionDetails: true,
-          reconciliationType: type,
-          regtoolsKPIs: reportPayload.regtoolsKPIs
-        };
-        await setDoc(doc(db, "regtoolsHistory", targetMonthKey), firestoreMainPayload);
-        savedInFirestore = true;
+          for (let i = 0; i < missingChunks.length; i++) {
+            await setDoc(doc(db, "regtoolsHistory", targetMonthKey, "details", `missing_${i}`), {
+              type: "missing",
+              index: i,
+              rows: JSON.stringify(missingChunks[i])
+            });
+          }
+
+          for (let i = 0; i < similarChunks.length; i++) {
+            await setDoc(doc(db, "regtoolsHistory", targetMonthKey, "details", `similar_${i}`), {
+              type: "similar",
+              index: i,
+              rows: JSON.stringify(similarChunks[i])
+            });
+          }
+
+          // Save main doc
+          const firestoreMainPayload = {
+            monthKey: targetMonthKey,
+            monthLabel,
+            fileNameNS: fileObj.name,
+            fileNameRegtools: files.regtools ? files.regtools.name : "",
+            savedAt: reportPayload.savedAt,
+            globalStats: reportPayload.globalStats,
+            agencyStats: reportPayload.agencyStats,
+            columnsNS: reportPayload.columnsNS,
+            mapping: reportPayload.mapping,
+            hasSubCollectionDetails: true,
+            reconciliationType: type,
+            regtoolsKPIs: reportPayload.regtoolsKPIs
+          };
+          await setDoc(doc(db, "regtoolsHistory", targetMonthKey), firestoreMainPayload);
+          savedInFirestore = true;
+          savedTypeInFirestore = true;
+        } catch (fsErr: any) {
+          console.error("Erreur sauvegarde Firestore (bascule locale activée):", fsErr);
+          firestoreError = fsErr?.message || "Permissions Firestore insuffisantes";
+        }
       }
 
       // 2. Save to LocalStorage
@@ -3873,9 +3880,9 @@ export default function RegtoolsDiffPage() {
         mapping: reportPayload.mapping,
         reconciliationType: reportPayload.reconciliationType,
         regtoolsKPIs: reportPayload.regtoolsKPIs,
-        storedInFirestore: savedInFirestore,
-        // Only include row data if Firestore is NOT configured (rows already in Firestore otherwise)
-        ...(savedInFirestore ? {} : {
+        storedInFirestore: savedTypeInFirestore,
+        // Only include row data if Firestore failed/not configured (rows already in Firestore otherwise)
+        ...(savedTypeInFirestore ? {} : {
           minifiedMissingRows: reportPayload.minifiedMissingRows,
           minifiedSimilarRows: reportPayload.minifiedSimilarRows
         })
@@ -3898,14 +3905,14 @@ export default function RegtoolsDiffPage() {
           mapping: reportPayload.mapping,
           reconciliationType: reportPayload.reconciliationType,
           regtoolsKPIs: reportPayload.regtoolsKPIs,
-          storedInFirestore: savedInFirestore,
+          storedInFirestore: savedTypeInFirestore,
           localStorageTruncated: true
         };
         try {
           localStorage.setItem(`regtools_report_${targetMonthKey}`, JSON.stringify(minimalPayload));
         } catch (e) {
-          // Even minimal save failed — Firestore has the data, so continue without erroring
-          console.warn(`Impossible de sauvegarder localement ${targetMonthKey} (quota épuisé). Les données sont préservées dans Firestore.`);
+          // Even minimal save failed — continue cleanly
+          console.warn(`Impossible de sauvegarder localement ${targetMonthKey} (quota épuisé).`);
         }
       }
 
@@ -3944,13 +3951,17 @@ export default function RegtoolsDiffPage() {
       if (data.vie && files.vie) {
         await saveReportForType("VIE", files.vie, data.vie, vieMissing, vieSimilar);
       }
-      if (isFirebaseConfigured && db && data.regtools && data.regtools.length > 0) {
-        await saveLatestRegtoolsSnapshot(
-          db,
-          data.regtools,
-          files.regtools?.name || `RegTools_${monthLabel}`,
-          mapping.regtoolsId
-        );
+      if (isFirebaseConfigured && db && data.regtools && data.regtools.length > 0 && !firestoreError) {
+        try {
+          await saveLatestRegtoolsSnapshot(
+            db,
+            data.regtools,
+            files.regtools?.name || `RegTools_${monthLabel}`,
+            mapping.regtoolsId
+          );
+        } catch (rtErr: any) {
+          console.warn("[RegTools Latest] Sauvegarde snapshot ignorée:", rtErr);
+        }
       }
     } catch (err: any) {
       console.error("Erreur de sauvegarde :", err);
@@ -3959,7 +3970,11 @@ export default function RegtoolsDiffPage() {
 
     setIsSavingReport(false);
     if (firestoreError) {
-      alert(`Erreur de sauvegarde : ${firestoreError}`);
+      alert(
+        `Sauvegarde Cloud Firestore bloquée (${firestoreError}).\n\n` +
+        `Le rapport pour ${monthLabel} a été conservé en secours dans le navigateur (stockage local).\n` +
+        `Pour réactiver la sauvegarde Cloud partagée, publiez le contenu du fichier firestore.rules dans Firebase Console -> Firestore Database -> Règles.`
+      );
     } else {
       alert(`Rapport pour ${monthLabel} sauvegardé avec succès ! ${savedInFirestore ? "(Base de données Cloud et locale)" : "(Stockage local uniquement)"}`);
     }
