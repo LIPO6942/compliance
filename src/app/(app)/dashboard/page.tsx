@@ -4,10 +4,19 @@ import * as React from "react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import Link from "next/link";
-import { ArrowRight, Bell, BookmarkPlus, FileText, FolderPlus, ShieldAlert, Users, Target, Lightbulb, Activity, HelpCircle, Map as LucideMapIcon, Newspaper, RefreshCw, History, PlusCircle, Workflow, TrendingUp, TrendingDown, ShieldCheck, BrainCircuit, CheckCircle2, AlertCircle, X, Zap, ChevronDown, Award, ClipboardEdit, PenLine, Languages, Globe, ExternalLink, Search as SearchIcon } from "lucide-react";
+import { ArrowRight, Bell, BookmarkPlus, FileText, FolderPlus, ShieldAlert, Users, Target, Lightbulb, Activity, HelpCircle, Map as LucideMapIcon, Newspaper, RefreshCw, History, PlusCircle, Workflow, TrendingUp, TrendingDown, ShieldCheck, BrainCircuit, CheckCircle2, AlertCircle, X, Zap, ChevronDown, Award, ClipboardEdit, PenLine, Languages, Globe, ExternalLink, Search as SearchIcon, BarChart3, Lock } from "lucide-react";
 import { BarChart, Bar, XAxis, YAxis, Tooltip as RechartsTooltip, ResponsiveContainer, PieChart, Pie, Cell, LineChart, Line, CartesianGrid, Legend } from 'recharts';
 import { db, isFirebaseConfigured } from "@/lib/firebase";
 import { getAgencyGeography } from "@/data/agencyGeography";
+import {
+  compareMonthKeysDesc,
+  computeAnnualSummary,
+  extractAvailableYears,
+  getReportYear,
+  parseMonthKeyParts,
+  stripPortfolioSuffix,
+  type AnnualArchiveRecord,
+} from "@/lib/regtoolsAnnual";
 import { COUNTRIES_DATA, computeCountryRisk } from "@/data/countriesData";
 import { usePlanData } from "@/contexts/PlanDataContext";
 import { useDocuments } from "@/contexts/DocumentsContext";
@@ -306,6 +315,7 @@ export default function DashboardPage() {
   const [isClient, setIsClient] = React.useState(false);
 
   const [regtoolsHistory, setRegtoolsHistory] = React.useState<any[]>([]);
+  const [annualArchives, setAnnualArchives] = React.useState<AnnualArchiveRecord[]>([]);
   const [loadingRegtools, setLoadingRegtools] = React.useState(true);
   const [criticalTypeFilter, setCriticalTypeFilter] = React.useState<"all" | "Agence" | "Succursale">("all");
   const [workflowsStats, setWorkflowsStats] = React.useState<{
@@ -908,9 +918,40 @@ export default function DashboardPage() {
         }
       }
 
-      // Sort by monthKey descending
-      reportsList.sort((a, b) => b.monthKey.localeCompare(a.monthKey));
+      // Sort chronologically descending (e.g. 012027 before 122026)
+      reportsList.sort((a, b) => compareMonthKeysDesc(a.monthKey, b.monthKey));
       setRegtoolsHistory(reportsList);
+
+      // Load frozen annual archives (regtoolsAnnualReports + localStorage fallback)
+      const archivesList: AnnualArchiveRecord[] = [];
+      if (isFirebaseConfigured && db) {
+        try {
+          const { collection, getDocs } = await import("firebase/firestore");
+          const annSnap = await getDocs(collection(db, "regtoolsAnnualReports"));
+          annSnap.forEach((docSnap) => {
+            const d = docSnap.data() as AnnualArchiveRecord;
+            if (d && d.year) archivesList.push({ ...d, yearKey: docSnap.id });
+          });
+        } catch (annErr) {
+          console.warn("Erreur lecture archives annuelles Firestore:", annErr);
+        }
+      }
+      try {
+        const localAnnJSON = localStorage.getItem("regtools_annual_archives_list");
+        if (localAnnJSON) {
+          const localAnn: AnnualArchiveRecord[] = JSON.parse(localAnnJSON);
+          localAnn.forEach((a) => {
+            if (!archivesList.some((x) => Number(x.year) === Number(a.year))) {
+              archivesList.push(a);
+            }
+          });
+        }
+      } catch (e) {
+        console.warn("Erreur lecture archives annuelles locales:", e);
+      }
+      archivesList.sort((a, b) => Number(b.year) - Number(a.year));
+      setAnnualArchives(archivesList);
+
       setLoadingRegtools(false);
     };
 
@@ -964,7 +1005,12 @@ export default function DashboardPage() {
 
   const latestMonthLabel = React.useMemo(() => {
     if (regtoolsHistory.length === 0) return null;
-    const sorted = [...regtoolsHistory].sort((a, b) => new Date(b.savedAt).getTime() - new Date(a.savedAt).getTime());
+    const sorted = [...regtoolsHistory].sort((a, b) => {
+      const sa = parseMonthKeyParts(a.monthKey || "").sortScore;
+      const sb = parseMonthKeyParts(b.monthKey || "").sortScore;
+      if (sb !== sa) return sb - sa;
+      return new Date(b.savedAt || 0).getTime() - new Date(a.savedAt || 0).getTime();
+    });
     return sorted[0].monthLabel;
   }, [regtoolsHistory]);
 
@@ -1192,17 +1238,33 @@ export default function DashboardPage() {
     return latestRegtoolsKPIs.formTypes.slice(0, 8);
   }, [latestRegtoolsKPIs]);
 
-  // Regional breakdown by delegation — average across all months of the current year
-  const delegationStats = React.useMemo(() => {
-    const currentYear = new Date().getFullYear();
-    // Filter reports belonging to the current year
-    const currentYearReports = regtoolsHistory.filter(r => {
-      if (!r.savedAt) return false;
-      return new Date(r.savedAt).getFullYear() === currentYear;
-    });
+  // Année active la plus récente + bilan annuel pondéré (depuis archive figée ou calcul direct)
+  const activeAnnualYear = React.useMemo(() => {
+    return extractAvailableYears(regtoolsHistory, annualArchives)[0] || new Date().getFullYear();
+  }, [regtoolsHistory, annualArchives]);
 
-    // Collect unique months within the year
-    const monthKeys = Array.from(new Set(currentYearReports.map((r: any) => r.monthKey).filter(Boolean)));
+  const dashboardAnnualArchive = React.useMemo(() => {
+    return annualArchives.find((a) => Number(a.year) === activeAnnualYear) || null;
+  }, [annualArchives, activeAnnualYear]);
+
+  const dashboardAnnualSummary = React.useMemo(() => {
+    const live = computeAnnualSummary(regtoolsHistory, activeAnnualYear, undefined, getAgencyGeography);
+    if (
+      dashboardAnnualArchive?.summary &&
+      live.monthsCount <= (dashboardAnnualArchive.summary.monthsCount || 0)
+    ) {
+      return dashboardAnnualArchive.summary;
+    }
+    return live;
+  }, [regtoolsHistory, activeAnnualYear, dashboardAnnualArchive]);
+
+  // Regional breakdown by delegation — average across all months of the active year
+  const delegationStats = React.useMemo(() => {
+    // Filter reports belonging to the active year via monthKey (fallback savedAt)
+    const currentYearReports = regtoolsHistory.filter(r => getReportYear(r) === activeAnnualYear);
+
+    // Collect unique base months within the year (avoid counting NS and VIE separately)
+    const monthKeys = Array.from(new Set(currentYearReports.map((r: any) => stripPortfolioSuffix(r.monthKey)).filter(Boolean)));
     const numberOfMonths = monthKeys.length || 1;
 
     // Accumulate totals per delegation across all months of the year
@@ -1233,8 +1295,9 @@ export default function DashboardPage() {
         pctExisting,
         numberOfMonths
       };
+    // Normalize dependency check for delegationStats
     }).sort((a, b) => b.pctMissing - a.pctMissing);
-  }, [regtoolsHistory]);
+  }, [regtoolsHistory, activeAnnualYear]);
 
   // Top 5 critical agencies (highest missing rates)
   const criticalAgencies = React.useMemo(() => {
@@ -1297,10 +1360,12 @@ export default function DashboardPage() {
       const pctExisting = total > 0 ? parseFloat((((total - missing) / total) * 100).toFixed(2)) : 0;
 
       const minSavedAt = reports.reduce((min, r) => r.savedAt < min ? r.savedAt : min, reports[0].savedAt);
+      const sortScore = Math.max(...reports.map(r => parseMonthKeyParts(r.monthKey || "").sortScore));
 
       trend.push({
         month: label,
         savedAt: minSavedAt,
+        sortScore,
         total,
         missing,
         pctMissing,
@@ -1308,7 +1373,10 @@ export default function DashboardPage() {
       });
     });
 
-    return trend.sort((a, b) => new Date(a.savedAt).getTime() - new Date(b.savedAt).getTime());
+    return trend.sort((a, b) => {
+      if (a.sortScore !== b.sortScore) return a.sortScore - b.sortScore;
+      return new Date(a.savedAt).getTime() - new Date(b.savedAt).getTime();
+    });
   }, [reportsByMonth]);
 
   // NS vs VIE Portfolio Comparison for the latest month
@@ -2416,7 +2484,11 @@ export default function DashboardPage() {
                           <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                           Vie
                         </span>
-                        <span className="text-slate-400 italic">6 mois</span>
+                        <span className="text-indigo-600 dark:text-indigo-400 font-black">
+                          {dashboardAnnualSummary.monthsCount > 0
+                            ? `Moy. ${activeAnnualYear}: ${dashboardAnnualSummary.weightedCombinedPctExisting}%`
+                            : `${kycMonthlyTrends.history.length} mois`}
+                        </span>
                       </div>
                     </CardContent>
                   </Card>
@@ -3251,9 +3323,25 @@ export default function DashboardPage() {
                   Rapport mensuel basé sur la période de <span className="font-bold text-slate-700 dark:text-slate-300">{latestMonthLabel}</span>
                 </p>
               </div>
-              <Button variant="outline" size="sm" onClick={() => router.push('/regtools-diff')} className="shadow-sm border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900 rounded-xl text-xs font-bold uppercase tracking-wider">
-                Accéder à l'Outil de Rapprochement <ArrowRight className="h-3 w-3 ml-1.5" />
-              </Button>
+              <div className="flex items-center gap-2.5 flex-wrap">
+                {dashboardAnnualSummary.monthsCount > 0 && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => router.push(`/regtools-diff?tab=annual&year=${activeAnnualYear}`)}
+                    className="shadow-sm border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 hover:bg-indigo-100 dark:bg-indigo-950/40 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 rounded-xl text-xs font-bold tracking-wide gap-1.5"
+                    title="Consulter la moyenne pondérée annuelle et la clôture d'exercice"
+                  >
+                    <BarChart3 className="h-3.5 w-3.5" />
+                    <span>Moy. {activeAnnualYear} : {dashboardAnnualSummary.weightedCombinedPctExisting}%</span>
+                    <span className="text-[10px] opacity-75">({dashboardAnnualSummary.monthsCount}m)</span>
+                    {dashboardAnnualArchive && <Lock className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />}
+                  </Button>
+                )}
+                <Button variant="outline" size="sm" onClick={() => router.push('/regtools-diff')} className="shadow-sm border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900 rounded-xl text-xs font-bold uppercase tracking-wider">
+                  Accéder à l'Outil de Rapprochement <ArrowRight className="h-3 w-3 ml-1.5" />
+                </Button>
+              </div>
             </div>
 
             {/* KPI Cards Row */}
@@ -3381,7 +3469,7 @@ export default function DashboardPage() {
                 <div>
                   <h3 className="font-bold text-slate-800 dark:text-white text-sm">Taux de Manquement KYC par Délégation</h3>
                   <p className="text-[10px] text-slate-400 font-medium">
-                    Moyenne {new Date().getFullYear()} —{" "}
+                    Moyenne {activeAnnualYear} —{" "}
                     {delegationStats.length > 0 ? delegationStats[0].numberOfMonths : 0} mois enregistré(s)
                   </p>
                 </div>

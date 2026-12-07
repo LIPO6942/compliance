@@ -163,6 +163,13 @@ service cloud.firestore {
     }
 
     // ============================================
+    // REGTOOLS ANNUAL REPORTS - Clôtures & moyennes annuelles figées
+    // ============================================
+    match /regtoolsAnnualReports/{document=**} {
+      allow read, write: if true;
+    }
+
+    // ============================================
     // REGTOOLS LATEST - Dernier fichier RegTools pour cross-filtrage CNLCT
     // ============================================
     match /regtoolsLatest/{document=**} {

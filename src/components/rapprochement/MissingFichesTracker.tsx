@@ -7,6 +7,7 @@ import {
   Minus, ArrowRight, RefreshCw, Hash, Loader2
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { compareMonthKeysAsc } from "@/lib/regtoolsAnnual";
 
 // --- Helpers de formatage ---
 const CAT_I_LABELS: Record<string, string> = {
@@ -187,7 +188,7 @@ const sortedMonthKeys = (reports: any[]): string[] => {
     const base = String(r.monthKey || "").replace(/_(NS|VIE)$/i, "");
     if (base) bases.add(base);
   });
-  return [...bases].sort();
+  return [...bases].sort(compareMonthKeysAsc);
 };
 
 // Merge all reports that share the same base month key into one combined report

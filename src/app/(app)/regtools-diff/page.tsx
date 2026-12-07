@@ -5,6 +5,13 @@ import * as XLSX from "xlsx";
 import { ClientSearchPanel } from "@/components/rapprochement/ClientSearchPanel";
 import { MissingFichesTracker } from "@/components/rapprochement/MissingFichesTracker";
 import { CnlctScreeningPanel } from "@/components/rapprochement/CnlctScreeningPanel";
+import { AnnualCompliancePanel } from "@/components/rapprochement/AnnualCompliancePanel";
+import {
+  compareMonthKeysAsc,
+  compareMonthKeysDesc,
+  type AnnualArchiveRecord,
+  type AnnualComplianceSummary,
+} from "@/lib/regtoolsAnnual";
 import { saveLatestRegtoolsSnapshot } from "@/lib/regtoolsLatestStore";
 import {
   Upload,
@@ -20,7 +27,8 @@ import {
   FileText,
   ClipboardList,
   Settings,
-  Calendar
+  Calendar,
+  BarChart3,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { db, isFirebaseConfigured } from "@/lib/firebase";
@@ -1498,8 +1506,11 @@ export default function RegtoolsDiffPage() {
   const [statsSortDirection, setStatsSortDirection] = useState<"asc" | "desc">("asc");
 
   // Page Tab state and History state
-  const [pageTab, setPageTab] = useState<"new" | "history" | "search" | "tracker" | "cnlct">("new");
+  const [pageTab, setPageTab] = useState<"new" | "history" | "annual" | "search" | "tracker" | "cnlct">("new");
   const [savedReports, setSavedReports] = useState<any[]>([]);
+  const [annualArchives, setAnnualArchives] = useState<AnnualArchiveRecord[]>([]);
+  const [annualInitialYear, setAnnualInitialYear] = useState<number | null>(null);
+  const [isProcessingAnnual, setIsProcessingAnnual] = useState(false);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [isSavingReport, setIsSavingReport] = useState(false);
   const [selectedHistoryReport, setSelectedHistoryReport] = useState<any | null>(null);
@@ -3234,8 +3245,8 @@ export default function RegtoolsDiffPage() {
     if (isLoadingCrossMonth) return;
     setIsLoadingCrossMonth(true);
     try {
-      // Fetch full data for each unique base month (deduplicate NS/VIE)
-      const baseKeys = [...new Set(savedReports.map((r: any) => String(r.monthKey).replace(/_(NS|VIE)$/i, "")))].sort();
+      // Fetch full data for each unique base month (deduplicate NS/VIE) sorted chronologically
+      const baseKeys = [...new Set(savedReports.map((r: any) => String(r.monthKey).replace(/_(NS|VIE)$/i, "")))].sort(compareMonthKeysAsc);
       const results: any[] = [];
       for (const baseKey of baseKeys) {
         // Find all reports for this base month (NS + VIE)
@@ -3323,9 +3334,42 @@ export default function RegtoolsDiffPage() {
       }
     }
 
-    // Sort by monthKey descending (e.g. 062026, 052026)
-    reportsList.sort((a, b) => b.monthKey.localeCompare(a.monthKey));
+    // Sort chronologically descending (e.g. 012027 before 122026)
+    reportsList.sort((a, b) => compareMonthKeysDesc(a.monthKey, b.monthKey));
     setSavedReports(reportsList);
+
+    // Load frozen annual archives (regtoolsAnnualReports + localStorage fallback)
+    const archivesList: AnnualArchiveRecord[] = [];
+    if (isFirebaseConfigured && db) {
+      try {
+        const { collection, getDocs } = await import("firebase/firestore");
+        const annSnap = await getDocs(collection(db, "regtoolsAnnualReports"));
+        annSnap.forEach((d) => {
+          const data = d.data() as AnnualArchiveRecord;
+          if (data && data.year) {
+            archivesList.push({ ...data, yearKey: d.id });
+          }
+        });
+      } catch (annErr) {
+        console.warn("Erreur lecture archives annuelles Firestore:", annErr);
+      }
+    }
+    try {
+      const localAnnJson = localStorage.getItem("regtools_annual_archives_list");
+      if (localAnnJson) {
+        const localAnn: AnnualArchiveRecord[] = JSON.parse(localAnnJson);
+        localAnn.forEach((a) => {
+          if (!archivesList.some((x) => Number(x.year) === Number(a.year))) {
+            archivesList.push(a);
+          }
+        });
+      }
+    } catch (e) {
+      console.warn("Erreur lecture archives annuelles locales:", e);
+    }
+    archivesList.sort((a, b) => Number(b.year) - Number(a.year));
+    setAnnualArchives(archivesList);
+
     setIsLoadingHistory(false);
   }, []);
 
@@ -3532,11 +3576,25 @@ export default function RegtoolsDiffPage() {
             };
           });
 
-          // Calculate overall stats
+          // Calculate overall stats (preserving aggregate counts if details were purged under INPDP)
           const totalContracts = (nsReport?.globalStats?.totalContracts || nsReport?.globalStats?.total || 0) + (vieReport?.globalStats?.totalContracts || vieReport?.globalStats?.total || 0);
-          const existing = mergedReport.similarRows.length;
-          const missing = mergedReport.missingRows.length;
+          const nsExistingCount = nsReport?.detailsPurged
+            ? (nsReport?.globalStats?.existing ?? 0)
+            : (mergedReport.similarRows.filter((r: any) => r.__sourcePortfolio === "NS").length || (nsReport?.globalStats?.existing ?? 0));
+          const vieExistingCount = vieReport?.detailsPurged
+            ? (vieReport?.globalStats?.existing ?? 0)
+            : (mergedReport.similarRows.filter((r: any) => r.__sourcePortfolio === "VIE").length || (vieReport?.globalStats?.existing ?? 0));
+          const nsMissingCount = nsReport?.detailsPurged
+            ? (nsReport?.globalStats?.missing ?? 0)
+            : (nsReport ? (mergedReport.missingRows.filter((r: any) => r.__sourcePortfolio === "NS").length || (nsReport?.globalStats?.missing ?? 0)) : 0);
+          const vieMissingCount = vieReport?.detailsPurged
+            ? (vieReport?.globalStats?.missing ?? 0)
+            : (vieReport ? (mergedReport.missingRows.filter((r: any) => r.__sourcePortfolio === "VIE").length || (vieReport?.globalStats?.missing ?? 0)) : 0);
+          const existing = nsExistingCount + vieExistingCount;
+          const missing = nsMissingCount + vieMissingCount;
           const totalAdherents = existing + missing;
+          mergedReport.detailsPurged = Boolean(nsReport?.detailsPurged || vieReport?.detailsPurged);
+          mergedReport.detailsPurgedAt = nsReport?.detailsPurgedAt || vieReport?.detailsPurgedAt || undefined;
           mergedReport.globalStats = {
             totalContracts,
             totalAdherents,
@@ -3586,6 +3644,20 @@ export default function RegtoolsDiffPage() {
       setIsLoadingHistory(false);
     }
   };
+
+  // Read optional ?tab=annual&year=2026 query parameters on mount
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const tabParam = params.get("tab");
+    const yearParam = params.get("year");
+    if (yearParam && /^\d{4}$/.test(yearParam)) {
+      setAnnualInitialYear(parseInt(yearParam, 10));
+    }
+    if (tabParam === "annual" || tabParam === "history" || tabParam === "cnlct" || tabParam === "tracker" || tabParam === "search") {
+      setPageTab(tabParam);
+    }
+  }, []);
 
   // Load history & geography overrides on mount
   useEffect(() => {
@@ -4045,6 +4117,205 @@ export default function RegtoolsDiffPage() {
     }
   };
 
+  // Clôture & Archivage annuel figé (regtoolsAnnualReports/{year})
+  const handleArchiveYear = async (year: number, summary: AnnualComplianceSummary) => {
+    if (!summary || summary.monthsCount === 0) return;
+    if (!confirm(`Clôturer et figer le Bilan Annuel ${year} (${summary.monthsCoverageLabel}) ?\n\nCette opération enregistre un instantané statistique officiel et anonymisé (moyennes pondérées et classement des agences). Aucune donnée mensuelle existante n'est supprimée.`)) {
+      return;
+    }
+
+    setIsProcessingAnnual(true);
+    try {
+      const existing = annualArchives.find((a) => Number(a.year) === year);
+      const record: AnnualArchiveRecord = {
+        year,
+        yearKey: String(year),
+        status: "CLOSED",
+        closedAt: new Date().toISOString(),
+        closedByName: user?.name || "Utilisateur",
+        closedByEmail: user?.authEmail || user?.email || "",
+        ...(existing?.detailsPurgedAt ? {
+          detailsPurgedAt: existing.detailsPurgedAt,
+          detailsPurgedBy: existing.detailsPurgedBy,
+          purgedChunksCount: existing.purgedChunksCount,
+        } : {}),
+        summary,
+      };
+
+      let savedCloud = false;
+      if (isFirebaseConfigured && db) {
+        try {
+          const { doc, setDoc } = await import("firebase/firestore");
+          await setDoc(doc(db, "regtoolsAnnualReports", String(year)), record);
+          savedCloud = true;
+        } catch (fsErr) {
+          console.warn("Archivage annuel Cloud bloqué, bascule locale :", fsErr);
+        }
+      }
+
+      try {
+        const prevLocal = JSON.parse(localStorage.getItem("regtools_annual_archives_list") || "[]");
+        const nextLocal = [
+          record,
+          ...prevLocal.filter((a: AnnualArchiveRecord) => Number(a.year) !== year),
+        ];
+        localStorage.setItem("regtools_annual_archives_list", JSON.stringify(nextLocal));
+      } catch (e) {
+        console.warn("Impossible de sauver l'archive annuelle en local:", e);
+      }
+
+      const email = user?.email || "";
+      if (email) {
+        logAction({
+          userEmail: email,
+          userName: user?.name || "Utilisateur",
+          action: "OTHER",
+          label: `Clôture annuelle Conformité KYC ${year}`,
+          detail: `Taux combiné pondéré : ${summary.weightedCombinedPctExisting}% (${summary.monthsCoverageLabel})`,
+          module: "Rapprochement RegTools",
+        });
+      }
+
+      await loadHistory();
+      alert(`Exercice ${year} clôturé et figé avec succès (${savedCloud ? "Cloud Firestore + local" : "stockage local"}) !`);
+    } catch (err: any) {
+      alert(`Erreur lors de la clôture annuelle ${year} : ${err?.message || "Erreur inconnue"}`);
+    } finally {
+      setIsProcessingAnnual(false);
+    }
+  };
+
+  const handleReopenYear = async (year: number) => {
+    if (!confirm(`Déverrouiller l'archive de l'exercice ${year} ?\n\nVous pourrez modifier des mois ou relancer une clôture ultérieurement.`)) {
+      return;
+    }
+    setIsProcessingAnnual(true);
+    try {
+      if (isFirebaseConfigured && db) {
+        try {
+          const { doc, deleteDoc } = await import("firebase/firestore");
+          await deleteDoc(doc(db, "regtoolsAnnualReports", String(year)));
+        } catch (e) {
+          console.warn("Erreur déverrouillage archive Cloud:", e);
+        }
+      }
+      try {
+        const prevLocal = JSON.parse(localStorage.getItem("regtools_annual_archives_list") || "[]");
+        const nextLocal = prevLocal.filter((a: AnnualArchiveRecord) => Number(a.year) !== year);
+        localStorage.setItem("regtools_annual_archives_list", JSON.stringify(nextLocal));
+      } catch {}
+
+      await loadHistory();
+    } finally {
+      setIsProcessingAnnual(false);
+    }
+  };
+
+  // Purge INPDP des détails nominatifs d'une année déjà clôturée (100% des stats préservées)
+  const handlePurgeYearDetails = async (year: number, summary: AnnualComplianceSummary) => {
+    const archive = annualArchives.find((a) => Number(a.year) === year);
+    if (!archive) {
+      alert(`Veuillez d'abord Clôturer et Figer l'exercice ${year} avant de purger ses détails nominatifs.`);
+      return;
+    }
+
+    const keys = summary.sourceMonthKeys || [];
+    if (keys.length === 0) return;
+
+    const confirmation = prompt(
+      `PURGE INPDP — DONNÉES NOMINATIVES ${year}\n\n` +
+      `Cette action va supprimer les lignes nominatives clients (détails des écarts et similitudes) des ${keys.length} rapport(s) mensuel(s) de ${year}.\n` +
+      `Toutes vos statistiques globales, moyennes annuelles et performances agences restent intégralement conservées.\n\n` +
+      `Tapez PURGER ${year} pour confirmer :`
+    );
+    if (confirmation?.trim().toUpperCase() !== `PURGER ${year}`) {
+      return;
+    }
+
+    setIsProcessingAnnual(true);
+    let purgedChunksCount = 0;
+    const purgedAt = new Date().toISOString();
+    const purgedBy = user?.name || user?.email || "Administrateur";
+
+    try {
+      for (const mk of keys) {
+        if (isFirebaseConfigured && db) {
+          try {
+            const { collection, doc, getDocs, deleteDoc, setDoc } = await import("firebase/firestore");
+            const detailsDocs = await getDocs(collection(db, "regtoolsHistory", mk, "details"));
+            purgedChunksCount += detailsDocs.size;
+            await Promise.all(detailsDocs.docs.map((d) => deleteDoc(d.ref)));
+
+            await setDoc(
+              doc(db, "regtoolsHistory", mk),
+              {
+                hasSubCollectionDetails: false,
+                detailsPurged: true,
+                detailsPurgedAt: purgedAt,
+                detailsPurgedBy: purgedBy,
+                minifiedMissingRows: [],
+                minifiedSimilarRows: [],
+              },
+              { merge: true }
+            );
+          } catch (fsErr) {
+            console.error(`Erreur purge Firestore pour ${mk}:`, fsErr);
+          }
+        }
+
+        // Nettoyage localStorage associé (sans toucher aux agrégats stats)
+        try {
+          const rawLocal = localStorage.getItem(`regtools_report_${mk}`);
+          if (rawLocal) {
+            const parsedLocal = JSON.parse(rawLocal);
+            delete parsedLocal.missingRows;
+            delete parsedLocal.similarRows;
+            delete parsedLocal.minifiedMissingRows;
+            delete parsedLocal.minifiedSimilarRows;
+            parsedLocal.detailsPurged = true;
+            parsedLocal.detailsPurgedAt = purgedAt;
+            localStorage.setItem(`regtools_report_${mk}`, JSON.stringify(parsedLocal));
+          }
+        } catch {}
+      }
+
+      // Mettre à jour le statut INPDP sur l'archive annuelle figée
+      const updatedArchive: AnnualArchiveRecord = {
+        ...archive,
+        detailsPurgedAt: purgedAt,
+        detailsPurgedBy: purgedBy,
+        purgedChunksCount,
+        summary: {
+          ...archive.summary,
+          allDetailsPurged: true,
+          anyDetailsPurged: true,
+          months: archive.summary.months.map((m) => ({ ...m, detailsPurged: true })),
+        },
+      };
+
+      if (isFirebaseConfigured && db) {
+        try {
+          const { doc, setDoc } = await import("firebase/firestore");
+          await setDoc(doc(db, "regtoolsAnnualReports", String(year)), updatedArchive, { merge: true });
+        } catch {}
+      }
+
+      try {
+        const prevLocal = JSON.parse(localStorage.getItem("regtools_annual_archives_list") || "[]");
+        const nextLocal = [
+          updatedArchive,
+          ...prevLocal.filter((a: AnnualArchiveRecord) => Number(a.year) !== year),
+        ];
+        localStorage.setItem("regtools_annual_archives_list", JSON.stringify(nextLocal));
+      } catch {}
+
+      await loadHistory();
+      alert(`Purge INPDP ${year} terminée : ${purgedChunksCount} lot(s) nominatif(s) supprimé(s). Les statistiques agrégées et le Bilan Annuel restent intacts.`);
+    } finally {
+      setIsProcessingAnnual(false);
+    }
+  };
+
   // Group history reports by base month key (first 6 characters, e.g. "052026")
   const groupedHistoryReports = useMemo(() => {
     const groups: Record<string, {
@@ -4108,7 +4379,7 @@ export default function RegtoolsDiffPage() {
         combinedPct,
         hasBoth
       };
-    }).sort((a, b) => b.baseMonthKey.localeCompare(a.baseMonthKey));
+    }).sort((a, b) => compareMonthKeysDesc(a.baseMonthKey, b.baseMonthKey));
   }, [savedReports]);
 
   // Memos for selected history report
@@ -5764,15 +6035,19 @@ export default function RegtoolsDiffPage() {
           <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
             {pageTab === "new" 
               ? `Rapprochement Clients RegTools vs ${data.ns && data.vie ? "NS + VIE" : data.vie ? "Assurance VIE" : "Non-Vie (NS)"}`
-              : selectedHistoryReport
-                ? `Rapport Historique : RegTools vs ${selectedHistoryReport.reconciliationType === "BOTH" ? "NS + VIE" : selectedHistoryReport.reconciliationType === "VIE" ? "Assurance VIE" : "Non-Vie (NS)"}`
-                : "Rapprochement Clients RegTools - Historique"
+              : pageTab === "annual"
+                ? "Bilan Annuel & Moyennes de Conformité KYC"
+                : selectedHistoryReport
+                  ? `Rapport Historique : RegTools vs ${selectedHistoryReport.reconciliationType === "BOTH" ? "NS + VIE" : selectedHistoryReport.reconciliationType === "VIE" ? "Assurance VIE" : "Non-Vie (NS)"}`
+                  : "Rapprochement Clients RegTools - Historique"
             }
           </h2>
           <p className="text-sm text-slate-500 dark:text-slate-400">
             {pageTab === "new"
               ? `Comparez les identifiants de votre base globale avec les fichiers ${data.ns && data.vie ? "NS + VIE" : data.vie ? "Assurance VIE" : "Non-Vie (NS)"} pour identifier et extraire les écarts par agence.`
-              : "Consultez et gérez l'historique des rapports de rapprochement mensuels sauvegardés."
+              : pageTab === "annual"
+                ? "Consolidation pondérée sur l'année complète, comparaison NS/VIE, clôture annuelle figée et exports Comité."
+                : "Consultez et gérez l'historique des rapports de rapprochement mensuels sauvegardés."
             }
           </p>
         </div>
@@ -5812,6 +6087,18 @@ export default function RegtoolsDiffPage() {
               )}
             >
               Historique des Rapports ({groupedHistoryReports.length})
+            </button>
+            <button
+              onClick={() => { setPageTab("annual"); loadHistory(); setShowColumnDropdown(false); setShowHistoryColumnDropdown(false); }}
+              className={cn(
+                "flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-all",
+                pageTab === "annual"
+                  ? "bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm"
+                  : "text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
+              )}
+            >
+              <BarChart3 className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+              Bilan Annuel ({annualArchives.length > 0 ? `${annualArchives.length} clôturée${annualArchives.length > 1 ? "s" : ""}` : "2026"})
             </button>
             <button
               onClick={() => { setPageTab("search"); loadHistory().then(() => loadCrossMonthData()); }}
@@ -5886,6 +6173,21 @@ export default function RegtoolsDiffPage() {
                   }
                 : null
             }
+          />
+        </div>
+      ) : pageTab === "annual" ? (
+        <div className="min-h-[600px]">
+          <AnnualCompliancePanel
+            savedReports={savedReports}
+            annualArchives={annualArchives}
+            resolveAgencyInfo={resolveAgencyInfo}
+            resolveAgencyGeography={resolveAgencyGeography}
+            initialYear={annualInitialYear}
+            onArchiveYear={handleArchiveYear}
+            onReopenYear={handleReopenYear}
+            onPurgeYearDetails={handlePurgeYearDetails}
+            onRefreshHistory={loadHistory}
+            isProcessingAction={isProcessingAnnual || isLoadingHistory}
           />
         </div>
       ) : pageTab === "new" ? (
@@ -7207,15 +7509,24 @@ export default function RegtoolsDiffPage() {
         /* History Section */
         selectedHistoryReport === null ? (
           <div className="bg-white dark:bg-slate-900 border border-slate-200/60 dark:border-slate-800/60 rounded-2xl p-6">
-            <div className="flex justify-between items-center mb-6">
+            <div className="flex justify-between items-center mb-6 flex-wrap gap-3">
               <h3 className="text-lg font-bold text-slate-900 dark:text-white">Rapports de rapprochement sauvegardés</h3>
-              <button 
-                onClick={loadHistory}
-                className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors"
-                title="Actualiser la liste"
-              >
-                <RefreshCw className={cn("h-4 w-4", isLoadingHistory && "animate-spin")} />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => { setPageTab("annual"); setShowHistoryColumnDropdown(false); }}
+                  className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 rounded-xl border border-indigo-200/70 dark:border-indigo-800 transition-colors cursor-pointer"
+                >
+                  <BarChart3 className="h-3.5 w-3.5" />
+                  <span>Voir Bilan Annuel &amp; Moyennes</span>
+                </button>
+                <button 
+                  onClick={loadHistory}
+                  className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors"
+                  title="Actualiser la liste"
+                >
+                  <RefreshCw className={cn("h-4 w-4", isLoadingHistory && "animate-spin")} />
+                </button>
+              </div>
             </div>
 
             {isLoadingHistory ? (
@@ -7445,6 +7756,11 @@ export default function RegtoolsDiffPage() {
               </div>
 
               <div className="flex items-center gap-2">
+                {selectedHistoryReport.detailsPurged && (
+                  <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800">
+                    Détails nominatifs purgés (INPDP)
+                  </span>
+                )}
                 <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
                   Taux Présence KYC : {displayedHistoryGlobalStats?.pctExisting ?? selectedHistoryReport.globalStats?.pctExisting}%
                 </span>
@@ -7826,13 +8142,18 @@ export default function RegtoolsDiffPage() {
                 </div>
               ) : historyTab === "similar" ? (
                 <div className="flex flex-col gap-4">
-                  {!selectedHistoryReport.similarRows ? (
+                  {!selectedHistoryReport.similarRows || (selectedHistoryReport.similarRows.length === 0 && selectedHistoryReport.detailsPurged) ? (
                     <div className="text-center py-12 flex flex-col items-center justify-center gap-3 bg-slate-50 dark:bg-slate-900/50 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
                       <AlertTriangle className="h-12 w-12 text-amber-500" />
-                      <h4 className="font-semibold text-slate-800 dark:text-white">Détails des similitudes non disponibles</h4>
+                      <h4 className="font-semibold text-slate-800 dark:text-white">
+                        {selectedHistoryReport.detailsPurged
+                          ? "Détails nominatifs purgés (Politique INPDP)"
+                          : "Détails des similitudes non disponibles"}
+                      </h4>
                       <p className="text-xs text-slate-400 max-w-md mx-auto">
-                        Les lignes de similitudes n'ont pas été stockées dans la base de données cloud pour ce rapport car elles dépassaient la limite de taille Firestore (1 Mo).
-                        Les statistiques globales et par agence restent néanmoins disponibles.
+                        {selectedHistoryReport.detailsPurged
+                          ? "Les lignes nominatives clients de cet exercice clôturé ont été purgées conformément aux règles de rétention INPDP. Les statistiques globales, par agence et les moyennes annuelles restent intactes."
+                          : "Les lignes de similitudes n'ont pas été stockées dans la base de données cloud pour ce rapport car elles dépassaient la limite de taille Firestore (1 Mo). Les statistiques globales et par agence restent néanmoins disponibles."}
                       </p>
                     </div>
                   ) : (
@@ -8220,8 +8541,20 @@ export default function RegtoolsDiffPage() {
 
                   {filteredHistoryRows.length === 0 ? (
                     <div className="text-center py-12 flex flex-col items-center justify-center gap-3">
-                      <CheckCircle2 className="h-12 w-12 text-emerald-500" />
-                      <h4 className="font-semibold text-slate-800 dark:text-white">Aucun écart</h4>
+                      {selectedHistoryReport?.detailsPurged ? (
+                        <>
+                          <AlertTriangle className="h-12 w-12 text-amber-500" />
+                          <h4 className="font-semibold text-slate-800 dark:text-white">Détails nominatifs purgés (INPDP)</h4>
+                          <p className="text-xs text-slate-400 max-w-md mx-auto">
+                            Les lignes individuelles de ce rapport clôturé ont été purgées conformément à la rétention INPDP. Les totaux, taux et statistiques par agence restent conservés.
+                          </p>
+                        </>
+                      ) : (
+                        <>
+                          <CheckCircle2 className="h-12 w-12 text-emerald-500" />
+                          <h4 className="font-semibold text-slate-800 dark:text-white">Aucun écart</h4>
+                        </>
+                      )}
                     </div>
                   ) : (
                     <div className="flex flex-col gap-4">

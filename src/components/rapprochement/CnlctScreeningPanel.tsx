@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo, useEffect, useTransition } from "react";
+import React, { useState, useMemo, useEffect, useTransition, useRef } from "react";
 import {
   ShieldAlert, ShieldCheck, Search, RefreshCw, Upload, Download,
   ExternalLink, CheckCircle2, AlertTriangle, XCircle, FileSpreadsheet,
@@ -29,24 +29,53 @@ import {
   saveLatestRegtoolsSnapshot,
   type LatestRegtoolsSnapshotMeta
 } from "@/lib/regtoolsLatestStore";
+import { parseCnlctWorkbookEntries } from "@/lib/cnlctExcelParser";
 
-// Algorithme Jaro-Winkler pour le calcul de similarité entre noms
+// Tampons réutilisables sans allocation mémoire pour éviter les pauses Garbage Collector sur 350k+ clients
+const MATCH_BUF_MAX = 256;
+const _m1 = new Uint8Array(MATCH_BUF_MAX);
+const _m2 = new Uint8Array(MATCH_BUF_MAX);
+
+function computeCharMask(s: string): number {
+  let mask = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 97 && c <= 122) mask |= (1 << (c - 97));
+    else if (c >= 48 && c <= 57) mask |= (1 << 26);
+  }
+  return mask;
+}
+
+function popcount32(n: number): number {
+  n = n - ((n >>> 1) & 0x55555555);
+  n = (n & 0x33333333) + ((n >>> 2) & 0x33333333);
+  return (((n + (n >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+}
+
+// Algorithme Jaro-Winkler optimisé (zéro allocation tableau)
 function getJaroSimilarity(s1: string, s2: string): number {
   if (s1 === s2) return 1.0;
-  if (!s1 || !s2) return 0.0;
-  const matchDistance = Math.floor(Math.max(s1.length, s2.length) / 2) - 1;
-  const s1Matches = new Array(s1.length).fill(false);
-  const s2Matches = new Array(s2.length).fill(false);
+  let l1 = s1.length;
+  let l2 = s2.length;
+  if (l1 === 0 || l2 === 0) return 0.0;
+  if (l1 > MATCH_BUF_MAX) l1 = MATCH_BUF_MAX;
+  if (l2 > MATCH_BUF_MAX) l2 = MATCH_BUF_MAX;
+
+  const matchDistance = Math.max(0, Math.floor(Math.max(l1, l2) / 2) - 1);
+  _m1.fill(0, 0, l1);
+  _m2.fill(0, 0, l2);
+
   let matches = 0;
   let transpositions = 0;
 
-  for (let i = 0; i < s1.length; i++) {
-    const start = Math.max(0, i - matchDistance);
-    const end = Math.min(i + matchDistance + 1, s2.length);
+  for (let i = 0; i < l1; i++) {
+    const start = i > matchDistance ? i - matchDistance : 0;
+    const end = i + matchDistance + 1 < l2 ? i + matchDistance + 1 : l2;
+    const ch = s1.charCodeAt(i);
     for (let j = start; j < end; j++) {
-      if (s2Matches[j] || s1[i] !== s2[j]) continue;
-      s1Matches[i] = true;
-      s2Matches[j] = true;
+      if (_m2[j] !== 0 || ch !== s2.charCodeAt(j)) continue;
+      _m1[i] = 1;
+      _m2[j] = 1;
       matches++;
       break;
     }
@@ -54,21 +83,23 @@ function getJaroSimilarity(s1: string, s2: string): number {
 
   if (matches === 0) return 0.0;
   let k = 0;
-  for (let i = 0; i < s1.length; i++) {
-    if (!s1Matches[i]) continue;
-    while (!s2Matches[k]) k++;
-    if (s1[i] !== s2[k]) transpositions++;
+  for (let i = 0; i < l1; i++) {
+    if (_m1[i] === 0) continue;
+    while (_m2[k] === 0) k++;
+    if (s1.charCodeAt(i) !== s2.charCodeAt(k)) transpositions++;
     k++;
   }
 
-  return (matches / s1.length + matches / s2.length + (matches - transpositions / 2) / matches) / 3.0;
+  return (matches / l1 + matches / l2 + (matches - transpositions / 2) / matches) / 3.0;
 }
 
 function getJaroWinklerSimilarity(s1: string, s2: string): number {
   const jaro = getJaroSimilarity(s1, s2);
+  if (jaro === 1.0 || jaro === 0.0) return jaro;
   let prefix = 0;
-  for (let i = 0; i < Math.min(4, Math.min(s1.length, s2.length)); i++) {
-    if (s1[i] === s2[i]) prefix++;
+  const maxP = Math.min(4, Math.min(s1.length, s2.length));
+  for (let i = 0; i < maxP; i++) {
+    if (s1.charCodeAt(i) === s2.charCodeAt(i)) prefix++;
     else break;
   }
   return jaro + prefix * 0.1 * (1 - jaro);
@@ -99,6 +130,7 @@ export interface CnlctScreeningMatch {
   sanction: CnlctSanctionEntry;
   score: number; // 0 to 100
   matchType: "EXACT" | "HIGH" | "MEDIUM";
+  matchedVariant?: string;
   status: "PENDING" | "CONFIRMED" | "DISMISSED";
   notes?: string;
 }
@@ -149,10 +181,14 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
 
   // Filtrage portefeuille
   const [isScreening, setIsScreening] = useState(false);
+  const [screeningProgress, setScreeningProgress] = useState<{ processed: number; total: number; pct: number } | null>(null);
+  const cancelScreeningRef = useRef(false);
   const [screeningMatches, setScreeningMatches] = useState<CnlctScreeningMatch[]>([]);
   const [filterThreshold, setFilterThreshold] = useState<number>(85); // %
   const [filterStatus, setFilterStatus] = useState<"ALL" | "PENDING" | "CONFIRMED" | "DISMISSED">("ALL");
   const [searchMatchQuery, setSearchMatchQuery] = useState("");
+  const [matchCurrentPage, setMatchCurrentPage] = useState(1);
+  const MATCHES_PER_PAGE = 40;
 
   // Extraire la liste unique des clients depuis les rapports RegTools
   const portfolioClients: PortfolioClient[] = useMemo(() => {
@@ -477,44 +513,24 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
     const reader = new FileReader();
     reader.onload = (evt) => {
       try {
-        const bstr = evt.target?.result;
-        const workbook = XLSX.read(bstr, { type: "binary" });
-        const sheetName = workbook.SheetNames[0];
-        const rows: any[] = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { defval: "" });
+        const buf = evt.target?.result;
+        const workbook = XLSX.read(buf, { type: "array" });
+        const mapped = parseCnlctWorkbookEntries(workbook, `Fichier Importé : ${file.name}`);
 
-        const mapped: CnlctSanctionEntry[] = rows.map((r, idx) => {
-          const getVal = (patterns: RegExp[]): string => {
-            for (const [k, v] of Object.entries(r)) {
-              if (patterns.some(p => p.test(k))) return String(v ?? "").trim();
-            }
-            return "";
-          };
-
-          const nom = getVal([/^nom$/i, /nom\s*famille/i, /nom/i]);
-          const prenom = getVal([/^pr[eé]nom$/i, /pr[eé]nom/i]);
-          const fullName = `${prenom} ${nom}`.trim() || nom || prenom || `Ligne #${idx + 1}`;
-
-          return {
-            id: `imported-${idx + 1}`,
-            nom,
-            prenom,
-            fullName,
-            dateLieuNaissance: getVal([/date.*lieu.*naiss/i, /naissance/i]),
-            nationalite: getVal([/nationalit[eé]/i]),
-            adresse: getVal([/adresse/i]),
-            decisionInscription: getVal([/d[eé]cision.*date/i, /d[eé]cision/i, /inscription/i]),
-            justification: getVal([/justification/i, /motif/i]),
-            derniereModification: getVal([/derni[eè]re.*modif/i, /modification/i]),
-            divers: getVal([/divers/i, /remarque/i]),
-            source: `Fichier Importé : ${file.name}`,
-          };
-        }).filter(item => Boolean(item.nom || item.prenom || item.fullName));
+        if (mapped.length === 0) {
+          toast({
+            variant: "destructive",
+            title: "Aucune entité détectée",
+            description: "Le fichier ne contient pas de colonnes Nom / Prénom reconnues.",
+          });
+          return;
+        }
 
         setCnlctEntries(mapped);
         setPublishedDate(file.name.replace(/\.[^/.]+$/, ""));
         toast({
           title: "📄 Fichier CNLCT importé",
-          description: `${mapped.length} enregistrements ont été chargés avec succès.`,
+          description: `${mapped.length} personnes/entités nommément chargées avec succès.`,
         });
       } catch (err: any) {
         toast({
@@ -522,13 +538,15 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
           title: "Erreur lecture Excel",
           description: "Le format du fichier Excel n'a pas pu être analysé.",
         });
+      } finally {
+        e.target.value = "";
       }
     };
-    reader.readAsBinaryString(file);
+    reader.readAsArrayBuffer(file);
   };
 
-  // Exécution du Cross-Filtrage Automatique
-  const runAutoScreening = () => {
+  // Exécution asynchrone et non-bloquante du Cross-Filtrage (380k+ clients sans geler Chrome)
+  const runAutoScreening = async () => {
     if (cnlctEntries.length === 0) {
       toast({
         variant: "destructive",
@@ -542,74 +560,221 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
       toast({
         variant: "destructive",
         title: "Aucun client à filtrer",
-        description: "Chargez d'abord un rapport de rapprochement RegTools ou sélectionnez des mois dans l'historique.",
+        description: "Chargez d'abord un fichier RegTools ou sélectionnez un périmètre clients.",
       });
       return;
     }
 
+    cancelScreeningRef.current = false;
     setIsScreening(true);
-    setTimeout(() => {
-      const matches: CnlctScreeningMatch[] = [];
+    setMatchCurrentPage(1);
+    const totalClients = activePortfolioClients.length;
+    setScreeningProgress({ processed: 0, total: totalClients, pct: 0 });
 
-      for (const client of activePortfolioClients) {
-        if (!client.normName || client.normName.length < 3) continue;
+    // Laisser l'UI afficher la barre de progression immédiatement
+    await new Promise((resolve) => setTimeout(resolve, 20));
 
-        for (const sanction of cnlctEntries) {
-          const normSanction = normalizeScreeningName(sanction.fullName);
-          if (!normSanction) continue;
+    interface PrecompSanction {
+      entry: CnlctSanctionEntry;
+      normFull: string;
+      normInv: string;
+      normShort: string;
+      normShortInv: string;
+      maskFull: number;
+      maskShort: number;
+      parts: string[];
+      partMasks: number[];
+    }
 
-          let score = 0;
-          let matchType: "EXACT" | "HIGH" | "MEDIUM" = "MEDIUM";
+    const precompSanctions: PrecompSanction[] = [];
+    const exactMap = new Map<string, PrecompSanction[]>();
 
-          if (client.normName === normSanction) {
-            score = 100;
-            matchType = "EXACT";
-          } else {
-            // Test similarité Jaro-Winkler
-            const jw = getJaroWinklerSimilarity(client.normName, normSanction);
-            // Inversion nom/prénom
-            const invSanction = normalizeScreeningName(`${sanction.nom} ${sanction.prenom}`);
-            const jwInv = getJaroWinklerSimilarity(client.normName, invSanction);
-            const maxJw = Math.max(jw, jwInv);
+    const registerExact = (key: string, ps: PrecompSanction) => {
+      if (!key) return;
+      const list = exactMap.get(key);
+      if (list) {
+        if (!list.includes(ps)) list.push(ps);
+      } else {
+        exactMap.set(key, [ps]);
+      }
+    };
 
-            // Test inclusion de sous-chaînes si mots significatifs
-            const clientParts = client.normName.split(" ").filter(p => p.length >= 3);
-            const sanctionParts = normSanction.split(" ").filter(p => p.length >= 3);
-            let sharedWords = 0;
-            for (const cp of clientParts) {
-              if (sanctionParts.some(sp => sp === cp || getJaroWinklerSimilarity(cp, sp) > 0.92)) {
-                sharedWords++;
-              }
-            }
-            const wordOverlapScore = clientParts.length > 0 ? (sharedWords / clientParts.length) : 0;
+    for (const sanction of cnlctEntries) {
+      const normFull = normalizeScreeningName(sanction.fullName);
+      if (!normFull) continue;
+      const normNom = normalizeScreeningName(sanction.nom);
+      const normPrenom = normalizeScreeningName(sanction.prenom);
+      const normInv = normNom && normPrenom ? `${normNom} ${normPrenom}`.trim() : normFull;
+      const normShort = sanction.shortName ? normalizeScreeningName(sanction.shortName) : "";
+      const firstPrenomWord = normPrenom ? normPrenom.split(" ")[0] || "" : "";
+      const normShortInv =
+        firstPrenomWord && normNom && firstPrenomWord !== normNom
+          ? `${normNom} ${firstPrenomWord}`.trim()
+          : "";
 
-            score = Math.round(Math.max(maxJw * 100, wordOverlapScore * 95));
+      const parts = normFull.split(" ").filter((p) => p.length >= 3);
+      const ps: PrecompSanction = {
+        entry: sanction,
+        normFull,
+        normInv,
+        normShort,
+        normShortInv,
+        maskFull: computeCharMask(normFull),
+        maskShort: normShort ? computeCharMask(normShort) : computeCharMask(normFull),
+        parts,
+        partMasks: parts.map(computeCharMask),
+      };
+      precompSanctions.push(ps);
+      registerExact(normFull, ps);
+      registerExact(normInv, ps);
+      registerExact(normShort, ps);
+      registerExact(normShortInv, ps);
+    }
 
-            if (score >= 90) matchType = "HIGH";
-            else if (score >= 80) matchType = "MEDIUM";
-          }
+    const matches: CnlctScreeningMatch[] = [];
+    const CHUNK_SIZE = 4000;
 
-          if (score >= 78) {
+    for (let start = 0; start < totalClients; start += CHUNK_SIZE) {
+      if (cancelScreeningRef.current) break;
+
+      const end = Math.min(start + CHUNK_SIZE, totalClients);
+      for (let ci = start; ci < end; ci++) {
+        const client = activePortfolioClients[ci];
+        const cName = client.normName;
+        if (!cName || cName.length < 3) continue;
+
+        const cMask = computeCharMask(cName);
+        const cPop = popcount32(cMask);
+        const minCommonBits = Math.min(3, Math.max(1, Math.floor(cPop * 0.45)));
+
+        // 1. Lookup exact O(1)
+        const exactHits = exactMap.get(cName);
+        let exactSeen: Set<CnlctSanctionEntry> | null = null;
+        if (exactHits) {
+          exactSeen = new Set<CnlctSanctionEntry>();
+          for (const ps of exactHits) {
+            exactSeen.add(ps.entry);
+            const matchedVariant =
+              ps.normFull === cName
+                ? "Nom complet identique"
+                : ps.normShort === cName || ps.normShortInv === cName
+                  ? "Prénom + Nom identiques (forme courte)"
+                  : "Nom / Prénom inversés identiques";
             matches.push({
               client,
-              sanction,
-              score,
-              matchType,
+              sanction: ps.entry,
+              score: 100,
+              matchType: "EXACT",
+              matchedVariant,
+              status: "PENDING",
+            });
+          }
+        }
+
+        const rawWords = cName.split(" ");
+        let clientParts: string[] | null = null;
+        let clientPartMasks: number[] | null = null;
+
+        // 2. Recherche approximative filtrée par bitmask
+        for (let si = 0; si < precompSanctions.length; si++) {
+          const ps = precompSanctions[si];
+          if (exactSeen && exactSeen.has(ps.entry)) continue;
+
+          const unionMask = ps.maskFull | ps.maskShort;
+          if (popcount32(cMask & unionMask) < minCommonBits) continue;
+
+          let bestScore = 0;
+          let matchedVariant = "";
+
+          if (popcount32(cMask & ps.maskFull) >= minCommonBits) {
+            const jwFull = getJaroWinklerSimilarity(cName, ps.normFull);
+            const jwInv =
+              ps.normInv !== ps.normFull ? getJaroWinklerSimilarity(cName, ps.normInv) : 0;
+            const fullScore = Math.round(Math.max(jwFull, jwInv) * 100);
+            if (fullScore > bestScore) {
+              bestScore = fullScore;
+              matchedVariant = jwInv > jwFull ? "Nom / Prénom inversés" : "Nom complet CNLCT";
+            }
+          }
+
+          if (ps.normShort && popcount32(cMask & ps.maskShort) >= minCommonBits) {
+            const jwShort = getJaroWinklerSimilarity(cName, ps.normShort);
+            const jwShortInv = ps.normShortInv
+              ? getJaroWinklerSimilarity(cName, ps.normShortInv)
+              : 0;
+            const shortScore = Math.round(Math.max(jwShort, jwShortInv) * 100);
+            if (shortScore > bestScore) {
+              bestScore = shortScore;
+              matchedVariant = "Prénom + Nom (hors patronyme paternel)";
+            }
+          }
+
+          if (bestScore < 85 && ps.parts.length > 0) {
+            if (clientParts === null) {
+              clientParts = rawWords.filter((w) => w.length >= 3);
+              clientPartMasks = clientParts.map(computeCharMask);
+            }
+            if (clientParts.length >= 2) {
+              let sharedWords = 0;
+              for (let wi = 0; wi < clientParts.length; wi++) {
+                const cp = clientParts[wi];
+                const cpMask = clientPartMasks![wi];
+                let wordMatched = false;
+                for (let sj = 0; sj < ps.parts.length; sj++) {
+                  const sp = ps.parts[sj];
+                  if (cp === sp) {
+                    wordMatched = true;
+                    break;
+                  }
+                  const minWL = Math.min(cp.length, sp.length);
+                  const maxWL = Math.max(cp.length, sp.length);
+                  if (minWL / maxWL >= 0.8 && popcount32(cpMask & ps.partMasks[sj]) >= Math.max(2, minWL - 2)) {
+                    if (getJaroWinklerSimilarity(cp, sp) > 0.92) {
+                      wordMatched = true;
+                      break;
+                    }
+                  }
+                }
+                if (wordMatched) sharedWords++;
+              }
+              const overlapScore = Math.round((sharedWords / clientParts.length) * 95);
+              if (overlapScore > bestScore) {
+                bestScore = overlapScore;
+                matchedVariant = `Concordance multi-mots (${sharedWords}/${clientParts.length})`;
+              }
+            }
+          }
+
+          if (bestScore >= 78) {
+            matches.push({
+              client,
+              sanction: ps.entry,
+              score: bestScore,
+              matchType: bestScore >= 90 ? "HIGH" : "MEDIUM",
+              matchedVariant,
               status: "PENDING",
             });
           }
         }
       }
 
-      matches.sort((a, b) => b.score - a.score);
-      setScreeningMatches(matches);
-      setIsScreening(false);
+      const pct = Math.min(100, Math.round((end / totalClients) * 100));
+      setScreeningProgress({ processed: end, total: totalClients, pct });
+      // Rendre la main au thread UI pour éviter tout blocage du navigateur
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
 
-      toast({
-        title: "🛡️ Cross-Filtrage Terminé",
-        description: `${activePortfolioClients.length.toLocaleString("fr-FR")} clients MAE comparés à ${cnlctEntries.length.toLocaleString("fr-FR")} entités CNLCT : ${matches.length} alerte(s) potentielle(s) identifiée(s).`,
-      });
-    }, 150);
+    matches.sort((a, b) => b.score - a.score);
+    setScreeningMatches(matches);
+    setIsScreening(false);
+    setScreeningProgress(null);
+
+    toast({
+      title: cancelScreeningRef.current ? "⏹️ Cross-Filtrage interrompu" : "🛡️ Cross-Filtrage Terminé",
+      description: cancelScreeningRef.current
+        ? `Analyse arrêtée : ${matches.length} correspondance(s) déjà relevée(s).`
+        : `${totalClients.toLocaleString("fr-FR")} clients MAE comparés à ${cnlctEntries.length.toLocaleString("fr-FR")} entités CNLCT : ${matches.length} alerte(s) identifiée(s).`,
+    });
   };
 
   // Convertir une correspondance en Alerte Conformité formelle
@@ -671,11 +836,15 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
       "Identifiant Client": m.client.identifiant,
       "Agence MAE": m.client.agence,
       "Portefeuille": m.client.portfolio,
+      "N° Liste CNLCT": m.sanction.id,
       "Nom Entité CNLCT": m.sanction.fullName,
+      "Critère Rapprochement": m.matchedVariant || m.matchType,
       "Nationalité CNLCT": m.sanction.nationalite || "Tunisienne",
       "Date / Lieu Naissance": m.sanction.dateLieuNaissance || "N/A",
+      "Adresse CNLCT": m.sanction.adresse || "N/A",
       "Décision CNLCT": m.sanction.decisionInscription || "N/A",
       "Justification CNLCT": m.sanction.justification || "N/A",
+      "Divers / CIN CNLCT": m.sanction.divers || "N/A",
       "Date Contrôle": new Date().toLocaleDateString("fr-FR"),
       "Référence Source": `CNLCT ${publishedDate}`,
     }));
@@ -699,12 +868,23 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
       if (searchMatchQuery.trim()) {
         const q = searchMatchQuery.toLowerCase();
         const clientMatch = m.client.name.toLowerCase().includes(q) || m.client.identifiant.toLowerCase().includes(q) || m.client.agence.toLowerCase().includes(q);
-        const sanctionMatch = m.sanction.fullName.toLowerCase().includes(q) || (m.sanction.nationalite || "").toLowerCase().includes(q);
+        const sanctionMatch =
+          m.sanction.fullName.toLowerCase().includes(q) ||
+          (m.sanction.nationalite || "").toLowerCase().includes(q) ||
+          (m.sanction.divers || "").toLowerCase().includes(q) ||
+          (m.sanction.id || "").toLowerCase().includes(q);
         return clientMatch || sanctionMatch;
       }
       return true;
     });
   }, [screeningMatches, filterThreshold, filterStatus, searchMatchQuery]);
+
+  const totalMatchPages = Math.max(1, Math.ceil(displayedMatches.length / MATCHES_PER_PAGE));
+  const paginatedMatches = useMemo(() => {
+    const safePage = Math.min(matchCurrentPage, totalMatchPages);
+    const start = (safePage - 1) * MATCHES_PER_PAGE;
+    return displayedMatches.slice(start, start + MATCHES_PER_PAGE);
+  }, [displayedMatches, matchCurrentPage, totalMatchPages]);
 
   // Filtrage pour la recherche unitaire
   const unitSearchResults = useMemo(() => {
@@ -1045,16 +1225,28 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
 
           {activeTab === "cross" && (
             <div className="flex items-center gap-2">
-              <Button
-                onClick={runAutoScreening}
-                disabled={isScreening || cnlctEntries.length === 0}
-                className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl h-9 gap-1.5 shadow-md shadow-emerald-500/20"
-              >
-                <Zap className={cn("h-3.5 w-3.5", isScreening && "animate-spin")} />
-                {isScreening ? "Analyse en cours..." : "Lancer le Cross-Filtrage (1-Clic)"}
-              </Button>
+              {isScreening ? (
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  onClick={() => { cancelScreeningRef.current = true; }}
+                  className="rounded-xl text-xs font-bold h-9 gap-1.5"
+                >
+                  <XCircle className="h-3.5 w-3.5" />
+                  Annuler ({screeningProgress?.pct ?? 0}%)
+                </Button>
+              ) : (
+                <Button
+                  onClick={runAutoScreening}
+                  disabled={cnlctEntries.length === 0}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl h-9 gap-1.5 shadow-md shadow-emerald-500/20"
+                >
+                  <Zap className="h-3.5 w-3.5" />
+                  Lancer le Cross-Filtrage (1-Clic)
+                </Button>
+              )}
 
-              {screeningMatches.length > 0 && (
+              {screeningMatches.length > 0 && !isScreening && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -1071,7 +1263,27 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
 
         {/* ── TAB 1 : CROSS-FILTRAGE PORTEFEUILLE ── */}
         <TabsContent value="cross" className="space-y-4 m-0">
-          {screeningMatches.length === 0 ? (
+          {isScreening && screeningProgress && (
+            <Card className="border-indigo-200 dark:border-indigo-900 bg-indigo-50/60 dark:bg-indigo-950/30 rounded-2xl p-4 space-y-2.5">
+              <div className="flex items-center justify-between text-xs font-bold text-indigo-800 dark:text-indigo-200">
+                <span className="flex items-center gap-2">
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin text-indigo-600" />
+                  Rapprochement en cours sans blocage navigateur...
+                </span>
+                <span className="font-mono">
+                  {screeningProgress.pct}% ({screeningProgress.processed.toLocaleString("fr-FR")} / {screeningProgress.total.toLocaleString("fr-FR")} clients)
+                </span>
+              </div>
+              <div className="w-full h-2.5 bg-white dark:bg-slate-900 rounded-full overflow-hidden border border-indigo-100 dark:border-indigo-900">
+                <div
+                  className="h-full bg-indigo-600 transition-all duration-150 rounded-full"
+                  style={{ width: `${screeningProgress.pct}%` }}
+                />
+              </div>
+            </Card>
+          )}
+
+          {screeningMatches.length === 0 && !isScreening ? (
             <Card className="border-dashed border-2 border-slate-200 dark:border-slate-800 rounded-3xl p-12 text-center space-y-4">
               <div className="h-16 w-16 mx-auto rounded-3xl bg-indigo-50 dark:bg-indigo-950/40 flex items-center justify-center text-indigo-600">
                 <ShieldAlert className="h-8 w-8" />
@@ -1176,7 +1388,7 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
 
               {/* Table des correspondances */}
               <div className="space-y-3">
-                {displayedMatches.map((m, idx) => (
+                {paginatedMatches.map((m, idx) => (
                   <Card
                     key={`${m.client.identifiant}_${m.sanction.id}_${idx}`}
                     className={cn(
@@ -1190,10 +1402,10 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
                             : "border-slate-200 dark:border-slate-800"
                     )}
                   >
-                    <CardContent className="p-4 md:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <CardContent className="p-4 md:p-5 flex flex-col lg:flex-row lg:items-start justify-between gap-4">
                       {/* Côté Gauche : Client MAE */}
-                      <div className="space-y-1 md:w-1/3">
-                        <div className="flex items-center gap-2">
+                      <div className="space-y-1.5 lg:w-[28%]">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">Client MAE</span>
                           <Badge variant="outline" className="text-[9px] font-bold">
                             Portefeuille {m.client.portfolio}
@@ -1203,12 +1415,12 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
                           {m.client.name}
                         </h4>
                         <p className="text-xs text-slate-500 font-mono">
-                          ID: <span className="font-bold text-slate-700 dark:text-slate-300">{m.client.identifiant}</span> • Agence: {m.client.agence}
+                          ID: <span className="font-bold text-slate-700 dark:text-slate-300">{m.client.identifiant}</span> • {m.client.agence}
                         </p>
                       </div>
 
-                      {/* Centre : Score & Rapprochement */}
-                      <div className="flex flex-col items-center justify-center space-y-1.5 md:w-1/4">
+                      {/* Centre : Score & Critère exact */}
+                      <div className="flex flex-col items-start lg:items-center justify-center space-y-1.5 lg:w-[20%]">
                         <Badge
                           className={cn(
                             "text-[10px] font-black px-2.5 py-0.5 border-none",
@@ -1221,33 +1433,55 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
                         >
                           Concordance : {m.score}%
                         </Badge>
-                        <span className="text-[10px] font-bold text-slate-400 flex items-center gap-1">
-                          {m.matchType === "EXACT" ? "🎯 Nom identique" : "🔍 Forte similarité phonétique"}
+                        <span className="text-[10px] font-bold text-slate-500 text-left lg:text-center">
+                          {m.matchType === "EXACT"
+                            ? `🎯 ${m.matchedVariant || "Nom identique"}`
+                            : `🔍 ${m.matchedVariant || "Similitude phonétique"}`}
                         </span>
                       </div>
 
-                      {/* Côté Droit : Entité Sanctionnée CNLCT */}
-                      <div className="space-y-1 md:w-1/3">
-                        <div className="flex items-center gap-2">
-                          <span className="text-[10px] font-black uppercase tracking-wider text-rose-500">Registre Terroriste CNLCT</span>
+                      {/* Côté Droit : Fiche Complète Entité Sanctionnée CNLCT */}
+                      <div className="space-y-1.5 lg:w-[37%] bg-rose-50/40 dark:bg-rose-950/20 p-3 rounded-xl border border-rose-100 dark:border-rose-900/40">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-[10px] font-black uppercase tracking-wider text-rose-600">
+                            Registre CNLCT • {m.sanction.id}
+                          </span>
                           {m.sanction.nationalite && (
                             <Badge variant="secondary" className="text-[9px] font-bold">
                               {m.sanction.nationalite}
                             </Badge>
                           )}
                         </div>
-                        <h4 className="text-sm font-black text-rose-600 dark:text-rose-400">
+                        <h4 className="text-sm font-black text-rose-700 dark:text-rose-400">
                           {m.sanction.fullName}
                         </h4>
-                        <p className="text-[11px] text-slate-500 line-clamp-1" title={m.sanction.justification || m.sanction.decisionInscription}>
-                          {m.sanction.decisionInscription ? `Décision: ${m.sanction.decisionInscription}` : m.sanction.justification || "Inscription liste nationale"}
-                        </p>
+                        <div className="text-[11px] text-slate-600 dark:text-slate-300 space-y-0.5">
+                          {m.sanction.dateLieuNaissance && (
+                            <p><strong>Naissance :</strong> {m.sanction.dateLieuNaissance}</p>
+                          )}
+                          {m.sanction.adresse && (
+                            <p><strong>Adresse :</strong> {m.sanction.adresse}</p>
+                          )}
+                          {m.sanction.decisionInscription && (
+                            <p><strong>Décision :</strong> {m.sanction.decisionInscription}{m.sanction.derniereModification ? ` • MàJ: ${m.sanction.derniereModification}` : ""}</p>
+                          )}
+                          {m.sanction.divers && (
+                            <p className="text-slate-700 dark:text-slate-200 whitespace-pre-line">
+                              <strong>Identifiants / Divers :</strong> {m.sanction.divers}
+                            </p>
+                          )}
+                          {m.sanction.justification && (
+                            <p className="text-slate-500 italic line-clamp-2" title={m.sanction.justification}>
+                              <strong>Motif :</strong> {m.sanction.justification}
+                            </p>
+                          )}
+                        </div>
                       </div>
 
                       {/* Actions */}
-                      <div className="flex items-center gap-2 md:w-auto justify-end border-t md:border-t-0 pt-3 md:pt-0">
+                      <div className="flex items-center gap-2 lg:w-[15%] justify-end border-t lg:border-t-0 pt-3 lg:pt-0">
                         {m.status === "PENDING" && (
-                          <>
+                          <div className="flex lg:flex-col gap-2">
                             <Button
                               size="sm"
                               onClick={() => handleEscalateToAlert(m)}
@@ -1265,7 +1499,7 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
                             >
                               Faux Positif
                             </Button>
-                          </>
+                          </div>
                         )}
 
                         {m.status === "CONFIRMED" && (
@@ -1284,9 +1518,37 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
                   </Card>
                 ))}
 
-                {displayedMatches.length === 0 && (
+                {displayedMatches.length === 0 && !isScreening && (
                   <div className="p-8 text-center text-xs text-slate-400 font-bold bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
                     Aucune correspondance ne répond aux critères de filtrage sélectionnés ({filterThreshold}% seuil).
+                  </div>
+                )}
+
+                {totalMatchPages > 1 && (
+                  <div className="flex items-center justify-between p-3 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 text-xs">
+                    <span className="text-slate-400 font-bold">
+                      Page {Math.min(matchCurrentPage, totalMatchPages)} sur {totalMatchPages} ({displayedMatches.length.toLocaleString("fr-FR")} correspondances)
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={matchCurrentPage <= 1}
+                        onClick={() => setMatchCurrentPage((p) => Math.max(1, p - 1))}
+                        className="h-8 rounded-xl text-xs gap-1"
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" /> Précédent
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={matchCurrentPage >= totalMatchPages}
+                        onClick={() => setMatchCurrentPage((p) => Math.min(totalMatchPages, p + 1))}
+                        className="h-8 rounded-xl text-xs gap-1"
+                      >
+                        Suivant <ChevronRight className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
                   </div>
                 )}
               </div>
