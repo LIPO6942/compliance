@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo, useCallback, useEffect } from "react";
+import React, { useState, useMemo, useCallback, useEffect, useRef } from "react";
 import * as XLSX from "xlsx";
 import { ClientSearchPanel } from "@/components/rapprochement/ClientSearchPanel";
 import { MissingFichesTracker } from "@/components/rapprochement/MissingFichesTracker";
@@ -1507,6 +1507,30 @@ export default function RegtoolsDiffPage() {
 
   // Page Tab state and History state
   const [pageTab, setPageTab] = useState<"new" | "history" | "annual" | "search" | "tracker" | "cnlct">("new");
+  const [showCnlctTab, setShowCnlctTab] = useState(false);
+  const cnlctClickCountRef = useRef(0);
+  const cnlctClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const handleRegtoolsTitleSecretClick = () => {
+    cnlctClickCountRef.current += 1;
+    if (cnlctClickTimerRef.current) {
+      clearTimeout(cnlctClickTimerRef.current);
+    }
+    if (cnlctClickCountRef.current >= 5) {
+      cnlctClickCountRef.current = 0;
+      setShowCnlctTab((prev) => {
+        const next = !prev;
+        if (!next && pageTab === "cnlct") {
+          setPageTab("new");
+        }
+        return next;
+      });
+      return;
+    }
+    cnlctClickTimerRef.current = setTimeout(() => {
+      cnlctClickCountRef.current = 0;
+    }, 2500);
+  };
   const [savedReports, setSavedReports] = useState<any[]>([]);
   const [annualArchives, setAnnualArchives] = useState<AnnualArchiveRecord[]>([]);
   const [annualInitialYear, setAnnualInitialYear] = useState<number | null>(null);
@@ -3654,7 +3678,10 @@ export default function RegtoolsDiffPage() {
     if (yearParam && /^\d{4}$/.test(yearParam)) {
       setAnnualInitialYear(parseInt(yearParam, 10));
     }
-    if (tabParam === "annual" || tabParam === "history" || tabParam === "cnlct" || tabParam === "tracker" || tabParam === "search") {
+    if (tabParam === "cnlct") {
+      setShowCnlctTab(true);
+      setPageTab("cnlct");
+    } else if (tabParam === "annual" || tabParam === "history" || tabParam === "tracker" || tabParam === "search") {
       setPageTab(tabParam);
     }
   }, []);
@@ -6032,7 +6059,10 @@ export default function RegtoolsDiffPage() {
       {/* Page Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex flex-col gap-1">
-          <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+          <h2
+            onClick={handleRegtoolsTitleSecretClick}
+            className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white select-none cursor-default"
+          >
             {pageTab === "new" 
               ? `Rapprochement Clients RegTools vs ${data.ns && data.vie ? "NS + VIE" : data.vie ? "Assurance VIE" : "Non-Vie (NS)"}`
               : pageTab === "annual"
@@ -6122,17 +6152,19 @@ export default function RegtoolsDiffPage() {
             >
               📋 Suivi Écarts
             </button>
-            <button
-              onClick={() => { setPageTab("cnlct"); loadHistory().then(() => loadCrossMonthData()); }}
-              className={cn(
-                "flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-all",
-                pageTab === "cnlct"
-                  ? "bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm"
-                  : "text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
-              )}
-            >
-              🛡️ Cross-Filtrage CNLCT
-            </button>
+            {showCnlctTab && (
+              <button
+                onClick={() => { setPageTab("cnlct"); loadHistory().then(() => loadCrossMonthData()); }}
+                className={cn(
+                  "flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-all",
+                  pageTab === "cnlct"
+                    ? "bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm"
+                    : "text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
+                )}
+              >
+                🛡️ Cross-Filtrage CNLCT
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -6160,7 +6192,7 @@ export default function RegtoolsDiffPage() {
             isExternalLoading={isLoadingCrossMonth}
           />
         </div>
-      ) : pageTab === "cnlct" ? (
+      ) : pageTab === "cnlct" && showCnlctTab ? (
         <div className="min-h-[600px]">
           <CnlctScreeningPanel
             savedReports={crossMonthReports.length > 0 ? crossMonthReports : savedReports}
