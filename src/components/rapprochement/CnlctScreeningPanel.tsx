@@ -200,7 +200,7 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
   const [screeningProgress, setScreeningProgress] = useState<{ processed: number; total: number; pct: number } | null>(null);
   const cancelScreeningRef = useRef(false);
   const [screeningMatches, setScreeningMatches] = useState<CnlctScreeningMatch[]>([]);
-  const [filterThreshold, setFilterThreshold] = useState<number>(85); // %
+  const [filterThreshold, setFilterThreshold] = useState<number>(98); // % (98%-100% : Nom + Prénom + CIN)
   const [filterStatus, setFilterStatus] = useState<"ALL" | "PENDING" | "CONFIRMED" | "DISMISSED">("ALL");
   const [searchMatchQuery, setSearchMatchQuery] = useState("");
   const [matchCurrentPage, setMatchCurrentPage] = useState(1);
@@ -728,12 +728,23 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
                   : cinRes.status === "MISMATCH"
                     ? `${baseVariant} (⚠️ CIN différent)`
                     : baseVariant;
+            const score =
+              cinRes.status === "EXACT"
+                ? 100
+                : cinRes.status === "PARTIAL_MATCH"
+                  ? (ps.normFull === cName ? 100 : 99)
+                  : cinRes.status === "MISMATCH"
+                    ? 85
+                    : 95;
             matches.push({
               client,
               sanction: ps.entry,
-              score: cinRes.status === "MISMATCH" ? 85 : 100,
-              matchType: cinRes.status === "MISMATCH" ? "MEDIUM" : "EXACT",
-              matchedVariant,
+              score,
+              matchType: score >= 98 ? "EXACT" : cinRes.status === "MISMATCH" ? "MEDIUM" : "HIGH",
+              matchedVariant:
+                cinRes.status === "UNKNOWN"
+                  ? `${baseVariant} (sans confirmation CIN)`
+                  : matchedVariant,
               cinMatchStatus: cinRes.status,
               matchedCinPattern: cinRes.matchedPattern,
               status: "PENDING",
@@ -803,14 +814,14 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
           }
 
           if (cinRes.status === "PARTIAL_MATCH") {
-            // CIN partiel CNLCT concordant + nom cohérent (>= 65%)
+            // CIN partiel CNLCT concordant + nom & prénom cohérents (>= 75% -> 98-99%, 65-74% -> 96%)
             if (bestScore >= 65) {
-              const boostedScore = Math.max(bestScore, 96);
+              const boostedScore = bestScore >= 94 ? 99 : bestScore >= 75 ? 98 : 96;
               matches.push({
                 client,
                 sanction: ps.entry,
                 score: boostedScore,
-                matchType: "HIGH",
+                matchType: boostedScore >= 98 ? "EXACT" : "HIGH",
                 matchedVariant: `🪪 CIN partiel (${cinRes.matchedPattern}) + ${matchedVariant}`,
                 cinMatchStatus: "PARTIAL_MATCH",
                 matchedCinPattern: cinRes.matchedPattern,
@@ -823,7 +834,7 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
               matches.push({
                 client,
                 sanction: ps.entry,
-                score: bestScore,
+                score: Math.min(bestScore, 92),
                 matchType: "MEDIUM",
                 matchedVariant: `${matchedVariant} (⚠️ CIN différent)`,
                 cinMatchStatus: "MISMATCH",
@@ -831,14 +842,14 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
               });
             }
           } else {
-            // Pas de CIN comparable (ex. Passeport/MF ou CNLCT sans CIN) : seuil strict >= 92%
+            // Pas de CIN comparable (ex. Passeport/MF ou CNLCT sans CIN) : plafonné à 95% (masqué au seuil 98%-100%)
             if (bestScore >= 92) {
               matches.push({
                 client,
                 sanction: ps.entry,
-                score: bestScore,
+                score: Math.min(bestScore, 95),
                 matchType: "HIGH",
-                matchedVariant: `${matchedVariant} (CIN non comparable)`,
+                matchedVariant: `${matchedVariant} (sans confirmation CIN)`,
                 cinMatchStatus: "UNKNOWN",
                 status: "PENDING",
               });
@@ -1315,7 +1326,7 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
           <TabsList className="bg-slate-100 dark:bg-slate-800/80 p-1 rounded-2xl">
             <TabsTrigger value="cross" className="rounded-xl text-xs font-bold gap-1.5">
               <ShieldAlert className="h-3.5 w-3.5" />
-              Filtrage Portefeuille ({screeningMatches.length})
+              Filtrage Portefeuille ({displayedMatches.length})
             </TabsTrigger>
             <TabsTrigger value="clients" className="rounded-xl text-xs font-bold gap-1.5">
               <Users className="h-3.5 w-3.5" />
@@ -1476,9 +1487,9 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <span className="text-[11px] font-bold text-slate-400">Seuil de similarité :</span>
+                  <span className="text-[11px] font-bold text-slate-400">Seuil (Nom + Prénom + CIN) :</span>
                   <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
-                    {[80, 85, 90, 95].map(t => (
+                    {[90, 95, 98, 100].map(t => (
                       <button
                         key={t}
                         onClick={() => setFilterThreshold(t)}
@@ -1487,7 +1498,7 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
                           filterThreshold === t ? "bg-indigo-600 text-white" : "text-slate-500 hover:text-slate-900 dark:hover:text-white"
                         )}
                       >
-                        {t}%
+                        {t === 98 ? "98–100%" : `${t}%`}
                       </button>
                     ))}
                   </div>
