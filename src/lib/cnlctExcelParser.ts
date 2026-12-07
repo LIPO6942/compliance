@@ -14,7 +14,90 @@ export interface CnlctSanctionEntry {
   justification?: string;
   derniereModification?: string;
   divers?: string;
+  cinPatterns?: string[];
   source: string;
+}
+
+/**
+ * Extrait les motifs de CIN (complets ou partiellement masqués par des * / x, ex: "05226***", "*****222")
+ * depuis le champ Divers d'une fiche CNLCT.
+ */
+export function extractCnlctCinPatterns(divers?: string): string[] {
+  if (!divers) return [];
+  const found = new Set<string>();
+
+  const addCandidate = (raw: string) => {
+    const cleaned = raw.replace(/[^0-9*xX]/g, '').replace(/[xX]/g, '*');
+    if (cleaned.length < 7 || cleaned.length > 8) return;
+    const digitCount = (cleaned.match(/\d/g) || []).length;
+    if (digitCount < 3) return;
+    found.add(
+      cleaned.length === 7
+        ? (cleaned.startsWith('*') ? `*${cleaned}` : `0${cleaned}`)
+        : cleaned
+    );
+  };
+
+  // 1. Mentions explicites "CIN n° : ..."
+  const cinRegex = /cin\s*(?:n[°o]?|num[eé]ro)?\s*[:\-]?\s*([0-9*xX.\s]{6,15})/gi;
+  let m: RegExpExecArray | null;
+  while ((m = cinRegex.exec(divers)) !== null) {
+    addCandidate(m[1]);
+  }
+
+  // 2. Tokens isolés ressemblant à un CIN masqué ou complet (7-8 caractères chiffres/*)
+  const tokenRegex = /(?:^|[\s:;,\(\[])([0-9*xX]{7,8})(?=$|[\s:;,\)\].])/g;
+  while ((m = tokenRegex.exec(divers)) !== null) {
+    addCandidate(m[1]);
+  }
+
+  return Array.from(found);
+}
+
+export type CinMatchStatus = 'EXACT' | 'PARTIAL_MATCH' | 'MISMATCH' | 'UNKNOWN';
+
+/**
+ * Compare l'identifiant client (RegTools / NS / VIE) avec les motifs CIN extraits de la fiche CNLCT.
+ */
+export function matchClientCinWithCnlct(
+  clientIdentifiant: string,
+  cinPatterns?: string[]
+): { status: CinMatchStatus; matchedPattern?: string } {
+  if (!cinPatterns || cinPatterns.length === 0) {
+    return { status: 'UNKNOWN' };
+  }
+  const rawDigits = String(clientIdentifiant || '').trim().replace(/\D/g, '');
+  if (rawDigits.length < 6 || rawDigits.length > 8) {
+    return { status: 'UNKNOWN' };
+  }
+
+  const candidates = Array.from(new Set([rawDigits.padStart(8, '0'), rawDigits]));
+
+  for (const pattern of cinPatterns) {
+    if (pattern.length !== 8) continue;
+    for (const cand of candidates) {
+      if (cand.length !== 8) continue;
+      let ok = true;
+      let hasMask = false;
+      for (let i = 0; i < 8; i++) {
+        const pc = pattern[i];
+        if (pc === '*') {
+          hasMask = true;
+        } else if (pc !== cand[i]) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) {
+        return {
+          status: hasMask ? 'PARTIAL_MATCH' : 'EXACT',
+          matchedPattern: pattern,
+        };
+      }
+    }
+  }
+
+  return { status: 'MISMATCH' };
 }
 
 /**
@@ -132,6 +215,7 @@ export function parseCnlctWorkbookEntries(
       justification,
       derniereModification,
       divers,
+      cinPatterns: extractCnlctCinPatterns(divers),
       source: sourceLabel,
     });
   }

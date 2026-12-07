@@ -17,7 +17,13 @@ import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
 import { useIdentifiedRegulations } from "@/contexts/IdentifiedRegulationsContext";
 import * as XLSX from "xlsx";
-import { parseCnlctWorkbookEntries, type CnlctSanctionEntry } from "@/lib/cnlctExcelParser";
+import {
+  parseCnlctWorkbookEntries,
+  extractCnlctCinPatterns,
+  matchClientCinWithCnlct,
+  type CnlctSanctionEntry,
+  type CinMatchStatus,
+} from "@/lib/cnlctExcelParser";
 
 interface CnlctSyncApiResponse {
   success: boolean;
@@ -138,6 +144,8 @@ export interface CnlctScreeningMatch {
   score: number; // 0 to 100
   matchType: "EXACT" | "HIGH" | "MEDIUM";
   matchedVariant?: string;
+  cinMatchStatus?: CinMatchStatus;
+  matchedCinPattern?: string;
   status: "PENDING" | "CONFIRMED" | "DISMISSED";
   notes?: string;
 }
@@ -177,8 +185,9 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
   const [unitSearchQuery, setUnitSearchQuery] = useState("");
   const [activeTab, setActiveTab] = useState<"cross" | "unit" | "sources" | "clients">("cross");
 
-  // Périmètre de filtrage : par défaut TOUJOURS le dernier fichier RegTools le plus récent
-  const [selectedScope, setSelectedScope] = useState<"LATEST_REGTOOLS" | "ALL" | "CUSTOM">("LATEST_REGTOOLS");
+  // Périmètre de filtrage : par défaut les clients en écarts hors RegTools (ou dernier RegTools si aucun écart)
+  const [selectedScope, setSelectedScope] = useState<"ECARTS_ONLY" | "LATEST_AND_ECARTS" | "LATEST_REGTOOLS" | "CUSTOM">("ECARTS_ONLY");
+  const [includeCinMismatch, setIncludeCinMismatch] = useState(false);
   const [customClients, setCustomClients] = useState<PortfolioClient[]>([]);
 
   // Navigation dans la liste des clients
@@ -245,10 +254,6 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
         } else {
           processRows(report.missingRows, nsIdCol, nsNameCol, nsAgCol, "NS");
         }
-      }
-
-      if (report.similarRows) {
-        processRows(report.similarRows, nsIdCol, nsNameCol, nsAgCol, pType);
       }
     });
 
@@ -325,25 +330,51 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
     return null;
   }, [liveRegtoolsClients, latestLiveRegtools, savedLatestMeta, savedLatestClients]);
 
-  // Si aucun fichier RegTools récent n'a encore été indexé mais que l'historique existe, basculer automatiquement
-  useEffect(() => {
-    if (latestRegtoolsClients.length > 0) {
-      setSelectedScope((prev) => (prev === "CUSTOM" ? prev : "LATEST_REGTOOLS"));
-    } else if (!isLoadingLatestSnapshot && portfolioClients.length > 0) {
-      setSelectedScope((prev) => (prev === "LATEST_REGTOOLS" ? "ALL" : prev));
+  // Fusion unique : Dernier fichier RegTools + Clients en Écarts hors RegTools
+  const latestAndEcartsClients: PortfolioClient[] = useMemo(() => {
+    if (portfolioClients.length === 0) return latestRegtoolsClients;
+    if (latestRegtoolsClients.length === 0) return portfolioClients;
+    const seen = new Set<string>();
+    const combined: PortfolioClient[] = [];
+    for (const c of latestRegtoolsClients) {
+      const k = `${c.normName}_${c.identifiant}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        combined.push(c);
+      }
     }
-  }, [latestRegtoolsClients.length, isLoadingLatestSnapshot, portfolioClients.length]);
+    for (const c of portfolioClients) {
+      const k = `${c.normName}_${c.identifiant}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        combined.push(c);
+      }
+    }
+    return combined;
+  }, [latestRegtoolsClients, portfolioClients]);
 
-  // Portefeuille actif selon le périmètre sélectionné (toujours le dernier fichier RegTools par défaut)
+  // Sélection automatique du périmètre : privilégier les Écarts (hors RegTools) dès qu'il y en a, sinon Dernier RegTools
+  useEffect(() => {
+    if (portfolioClients.length > 0) {
+      setSelectedScope((prev) => (prev === "CUSTOM" ? prev : "ECARTS_ONLY"));
+    } else if (latestRegtoolsClients.length > 0) {
+      setSelectedScope((prev) => (prev === "CUSTOM" ? prev : "LATEST_REGTOOLS"));
+    }
+  }, [portfolioClients.length, latestRegtoolsClients.length]);
+
+  // Portefeuille actif selon le périmètre sélectionné
   const activePortfolioClients: PortfolioClient[] = useMemo(() => {
     if (selectedScope === "CUSTOM" && customClients.length > 0) {
       return customClients;
     }
+    if (selectedScope === "LATEST_AND_ECARTS") {
+      return latestAndEcartsClients;
+    }
     if (selectedScope === "LATEST_REGTOOLS") {
       return latestRegtoolsClients;
     }
-    return portfolioClients;
-  }, [selectedScope, customClients, latestRegtoolsClients, portfolioClients]);
+    return portfolioClients.length > 0 ? portfolioClients : latestRegtoolsClients;
+  }, [selectedScope, customClients, latestAndEcartsClients, latestRegtoolsClients, portfolioClients]);
 
   // Uploader et enregistrer immédiatement le dernier fichier RegTools dans Firestore
   const handleUploadLatestRegtoolsFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -605,8 +636,7 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
       normShortInv: string;
       maskFull: number;
       maskShort: number;
-      parts: string[];
-      partMasks: number[];
+      cinPatterns: string[];
     }
 
     const precompSanctions: PrecompSanction[] = [];
@@ -635,7 +665,11 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
           ? `${normNom} ${firstPrenomWord}`.trim()
           : "";
 
-      const parts = normFull.split(" ").filter((p) => p.length >= 3);
+      const cinPatterns =
+        sanction.cinPatterns && sanction.cinPatterns.length > 0
+          ? sanction.cinPatterns
+          : extractCnlctCinPatterns(sanction.divers);
+
       const ps: PrecompSanction = {
         entry: sanction,
         normFull,
@@ -644,8 +678,7 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
         normShortInv,
         maskFull: computeCharMask(normFull),
         maskShort: normShort ? computeCharMask(normShort) : computeCharMask(normFull),
-        parts,
-        partMasks: parts.map(computeCharMask),
+        cinPatterns,
       };
       precompSanctions.push(ps);
       registerExact(normFull, ps);
@@ -670,42 +703,83 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
         const cPop = popcount32(cMask);
         const minCommonBits = Math.min(3, Math.max(1, Math.floor(cPop * 0.45)));
 
-        // 1. Lookup exact O(1)
+        // 1. Lookup exact O(1) + contrôle CIN CNLCT
         const exactHits = exactMap.get(cName);
         let exactSeen: Set<CnlctSanctionEntry> | null = null;
         if (exactHits) {
           exactSeen = new Set<CnlctSanctionEntry>();
           for (const ps of exactHits) {
             exactSeen.add(ps.entry);
-            const matchedVariant =
+            const cinRes = matchClientCinWithCnlct(client.identifiant, ps.cinPatterns);
+            if (cinRes.status === "MISMATCH" && !includeCinMismatch) {
+              continue;
+            }
+            const baseVariant =
               ps.normFull === cName
                 ? "Nom complet identique"
                 : ps.normShort === cName || ps.normShortInv === cName
                   ? "Prénom + Nom identiques (forme courte)"
                   : "Nom / Prénom inversés identiques";
+            const matchedVariant =
+              cinRes.status === "EXACT"
+                ? `${baseVariant} + CIN 8/8`
+                : cinRes.status === "PARTIAL_MATCH"
+                  ? `${baseVariant} + CIN (${cinRes.matchedPattern})`
+                  : cinRes.status === "MISMATCH"
+                    ? `${baseVariant} (⚠️ CIN différent)`
+                    : baseVariant;
             matches.push({
               client,
               sanction: ps.entry,
-              score: 100,
-              matchType: "EXACT",
+              score: cinRes.status === "MISMATCH" ? 85 : 100,
+              matchType: cinRes.status === "MISMATCH" ? "MEDIUM" : "EXACT",
               matchedVariant,
+              cinMatchStatus: cinRes.status,
+              matchedCinPattern: cinRes.matchedPattern,
               status: "PENDING",
             });
           }
         }
 
-        // 2. Recherche approximative filtrée par bitmask
+        // 2. Recherche croisée CIN CNLCT + similitude nominative filtrée par bitmask
         for (let si = 0; si < precompSanctions.length; si++) {
           const ps = precompSanctions[si];
           if (exactSeen && exactSeen.has(ps.entry)) continue;
 
+          const cinRes =
+            ps.cinPatterns.length > 0
+              ? matchClientCinWithCnlct(client.identifiant, ps.cinPatterns)
+              : { status: "UNKNOWN" as CinMatchStatus };
+
+          // Si la fiche CNLCT a un CIN masqué et que le CIN client est différent, on ignore cet homonyme par défaut
+          if (cinRes.status === "MISMATCH" && !includeCinMismatch) {
+            continue;
+          }
+
+          // Cas fort : CIN complet 8/8 identique même avec variation de nom
+          if (cinRes.status === "EXACT") {
+            matches.push({
+              client,
+              sanction: ps.entry,
+              score: 100,
+              matchType: "EXACT",
+              matchedVariant: `🪪 CIN complet identique (${cinRes.matchedPattern})`,
+              cinMatchStatus: "EXACT",
+              matchedCinPattern: cinRes.matchedPattern,
+              status: "PENDING",
+            });
+            continue;
+          }
+
           const unionMask = ps.maskFull | ps.maskShort;
-          if (popcount32(cMask & unionMask) < minCommonBits) continue;
+          if (cinRes.status !== "PARTIAL_MATCH" && popcount32(cMask & unionMask) < minCommonBits) {
+            continue;
+          }
 
           let bestScore = 0;
           let matchedVariant = "";
 
-          if (popcount32(cMask & ps.maskFull) >= minCommonBits) {
+          if (popcount32(cMask & ps.maskFull) >= minCommonBits || cinRes.status === "PARTIAL_MATCH") {
             const jwFull = getJaroWinklerSimilarity(cName, ps.normFull);
             const jwInv =
               ps.normInv !== ps.normFull ? getJaroWinklerSimilarity(cName, ps.normInv) : 0;
@@ -716,7 +790,7 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
             }
           }
 
-          if (ps.normShort && popcount32(cMask & ps.maskShort) >= minCommonBits) {
+          if (ps.normShort && (popcount32(cMask & ps.maskShort) >= minCommonBits || cinRes.status === "PARTIAL_MATCH")) {
             const jwShort = getJaroWinklerSimilarity(cName, ps.normShort);
             const jwShortInv = ps.normShortInv
               ? getJaroWinklerSimilarity(cName, ps.normShortInv)
@@ -728,15 +802,47 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
             }
           }
 
-          if (bestScore >= 85) {
-            matches.push({
-              client,
-              sanction: ps.entry,
-              score: bestScore,
-              matchType: bestScore >= 90 ? "HIGH" : "MEDIUM",
-              matchedVariant,
-              status: "PENDING",
-            });
+          if (cinRes.status === "PARTIAL_MATCH") {
+            // CIN partiel CNLCT concordant + nom cohérent (>= 65%)
+            if (bestScore >= 65) {
+              const boostedScore = Math.max(bestScore, 96);
+              matches.push({
+                client,
+                sanction: ps.entry,
+                score: boostedScore,
+                matchType: "HIGH",
+                matchedVariant: `🪪 CIN partiel (${cinRes.matchedPattern}) + ${matchedVariant}`,
+                cinMatchStatus: "PARTIAL_MATCH",
+                matchedCinPattern: cinRes.matchedPattern,
+                status: "PENDING",
+              });
+            }
+          } else if (cinRes.status === "MISMATCH") {
+            // Uniquement si includeCinMismatch est coché et forte similitude nominative
+            if (bestScore >= 90) {
+              matches.push({
+                client,
+                sanction: ps.entry,
+                score: bestScore,
+                matchType: "MEDIUM",
+                matchedVariant: `${matchedVariant} (⚠️ CIN différent)`,
+                cinMatchStatus: "MISMATCH",
+                status: "PENDING",
+              });
+            }
+          } else {
+            // Pas de CIN comparable (ex. Passeport/MF ou CNLCT sans CIN) : seuil strict >= 92%
+            if (bestScore >= 92) {
+              matches.push({
+                client,
+                sanction: ps.entry,
+                score: bestScore,
+                matchType: "HIGH",
+                matchedVariant: `${matchedVariant} (CIN non comparable)`,
+                cinMatchStatus: "UNKNOWN",
+                status: "PENDING",
+              });
+            }
           }
         }
       }
@@ -1113,6 +1219,34 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
+              onClick={() => setSelectedScope("ECARTS_ONLY")}
+              className={cn(
+                "px-3 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5",
+                selectedScope === "ECARTS_ONLY"
+                  ? "bg-amber-600 text-white shadow-xs"
+                  : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200"
+              )}
+              title="Clients NS/VIE en écart absents de RegTools (non encore filtrés par RegTools)"
+            >
+              <span>⚠️ Écarts hors RegTools ({portfolioClients.length.toLocaleString("fr-FR")})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSelectedScope("LATEST_AND_ECARTS")}
+              className={cn(
+                "px-3 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5",
+                selectedScope === "LATEST_AND_ECARTS"
+                  ? "bg-indigo-600 text-white shadow-xs"
+                  : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200"
+              )}
+              title="Dernier fichier RegTools + tous les clients en écarts"
+            >
+              <span>🌐 RegTools + Écarts ({latestAndEcartsClients.length.toLocaleString("fr-FR")})</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setSelectedScope("LATEST_REGTOOLS")}
               className={cn(
                 "px-3 py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5",
@@ -1122,25 +1256,7 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
               )}
               title={latestRegtoolsInfo ? `${latestRegtoolsInfo.fileName} (${latestRegtoolsInfo.dateLabel})` : "Dernier fichier RegTools global"}
             >
-              <span>🎯 Dernier fichier RegTools ({latestRegtoolsClients.length.toLocaleString("fr-FR")})</span>
-              {latestRegtoolsInfo && (
-                <span className={cn("text-[10px] opacity-80 hidden md:inline", selectedScope === "LATEST_REGTOOLS" ? "text-indigo-100" : "text-slate-400")}>
-                  • {latestRegtoolsInfo.dateLabel}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSelectedScope("ALL")}
-              className={cn(
-                "px-3 py-1.5 text-xs font-bold rounded-xl transition-all",
-                selectedScope === "ALL"
-                  ? "bg-indigo-600 text-white shadow-xs"
-                  : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200"
-              )}
-            >
-              🗂️ Écarts historiques ({portfolioClients.length.toLocaleString("fr-FR")})
+              <span>🎯 Dernier RegTools seul ({latestRegtoolsClients.length.toLocaleString("fr-FR")})</span>
             </button>
 
             {customClients.length > 0 && (
@@ -1158,6 +1274,15 @@ export const CnlctScreeningPanel: React.FC<CnlctScreeningPanelProps> = ({
               </button>
             )}
           </div>
+          <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer px-2 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800" title="Par défaut, les homonymes dont le CIN contredit les chiffres CNLCT sont exclus.">
+            <input
+              type="checkbox"
+              checked={includeCinMismatch}
+              onChange={(e) => setIncludeCinMismatch(e.target.checked)}
+              className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+            />
+            <span>Inclure homonymes si CIN différent</span>
+          </label>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
