@@ -357,22 +357,22 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
     <SidebarProvider
       defaultOpen={!isMobile}
       open={isMobile ? false : undefined}
-      style={{ "--sidebar-width": `${sidebarWidth}px` } as React.CSSProperties}
+      style={{ "--sidebar-width": `${sidebarWidth}px`, "--sidebar-width-icon": "4rem" } as React.CSSProperties}
       className={cn(isResizingSidebar && "[&_*]:!transition-none select-none")}
     >
       <Sidebar
-        collapsible="offcanvas"
+        collapsible="icon"
         side="left"
         variant="sidebar"
         className="z-40 border-r border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-slate-950"
       >
 
         {/* ── Header Brand ────────────────────────────────────────────── */}
-        <SidebarHeader className="p-4 border-b border-slate-100 dark:border-slate-800/80">
-          <div className="flex items-center justify-between gap-2">
-            <Link href="/dashboard" className="flex items-center gap-2.5 min-w-0">
-              <Logo className="h-10 w-10 shrink-0 transition-all duration-300" />
-              <span className="font-headline text-xl font-bold text-slate-900 dark:text-white truncate">
+        <SidebarHeader className="p-4 border-b border-slate-100 dark:border-slate-800/80 group-data-[collapsible=icon]:p-2">
+          <div className="flex items-center justify-between gap-2 group-data-[collapsible=icon]:justify-center">
+            <Link href="/dashboard" className="flex items-center gap-2.5 min-w-0 group-data-[collapsible=icon]:justify-center">
+              <Logo className="h-10 w-10 group-data-[collapsible=icon]:h-8 group-data-[collapsible=icon]:w-8 shrink-0 transition-all duration-300" />
+              <span className="font-headline text-xl font-bold text-slate-900 dark:text-white truncate group-data-[collapsible=icon]:hidden">
                 ComplianceNav
               </span>
             </Link>
@@ -381,7 +381,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
               variant="ghost"
               size="icon"
               onClick={toggleQuickSidebarWidth}
-              className="hidden md:inline-flex h-7 w-7 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 shrink-0"
+              className="hidden md:inline-flex group-data-[collapsible=icon]:hidden h-7 w-7 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 shrink-0"
               title={sidebarWidth > 290 ? "Rétrécir la largeur du menu (ou glisser le bord droit)" : "Élargir le menu (ou glisser le bord droit)"}
             >
               <ArrowLeftRight className="h-3.5 w-3.5" />
@@ -404,7 +404,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                         isActive={active}
                         tooltip={{ children: item.label, className: "font-semibold text-xs" }}
                         className={cn(
-                          "h-11 rounded-xl transition-all duration-200 px-3 group/btn flex items-center gap-3 border border-transparent",
+                          "h-11 rounded-xl transition-all duration-200 px-3 group/btn flex items-center gap-3 border border-transparent group-data-[collapsible=icon]:!size-10 group-data-[collapsible=icon]:!p-0 group-data-[collapsible=icon]:mx-auto group-data-[collapsible=icon]:justify-center",
                           active
                             ? cn(item.activeBg, item.activeBorder, item.activeText, "shadow-sm")
                             : "hover:bg-slate-100/80 dark:hover:bg-slate-800/50 text-slate-700 dark:text-slate-300"
@@ -419,7 +419,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                         </div>
 
                         <span className={cn(
-                          "text-xs tracking-tight truncate",
+                          "text-xs tracking-tight truncate group-data-[collapsible=icon]:hidden",
                           active ? "font-bold" : "font-medium"
                         )}>
                           {item.label}
@@ -429,7 +429,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
 
                     {/* Sub-items */}
                     {item.subItems && active && (
-                      <SidebarMenuSub className="ml-5 pl-2.5 border-l-2 border-slate-200 dark:border-slate-800 space-y-1 my-1">
+                      <SidebarMenuSub className="ml-5 pl-2.5 border-l-2 border-slate-200 dark:border-slate-800 space-y-1 my-1 group-data-[collapsible=icon]:hidden">
                         {item.subItems.map((subItem) => {
                           const isSubActive = pathname === subItem.href.split('?')[0] && (
                             !subItem.href.includes('?tab=') ||
@@ -494,7 +494,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                         isActive={pathname.startsWith('/settings/admin/activity')}
                         tooltip={{ children: "Journal d'Activité Admin", className: "font-semibold text-xs" }}
                         className={cn(
-                          "h-11 rounded-xl transition-all duration-200 px-3 group/btn flex items-center gap-3 border border-transparent",
+                          "h-11 rounded-xl transition-all duration-200 px-3 group/btn flex items-center gap-3 border border-transparent group-data-[collapsible=icon]:!size-10 group-data-[collapsible=icon]:!p-0 group-data-[collapsible=icon]:mx-auto group-data-[collapsible=icon]:justify-center",
                           pathname.startsWith('/settings/admin/activity')
                             ? "bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300 font-bold shadow-sm"
                             : "hover:bg-slate-100/80 dark:hover:bg-slate-800/50 text-slate-700 dark:text-slate-300"
@@ -503,7 +503,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                         <div className="h-7 w-7 rounded-lg bg-amber-500/10 dark:bg-amber-500/20 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover/btn:scale-110">
                           <Activity className="h-4 w-4" />
                         </div>
-                        <span className="text-xs font-semibold tracking-tight truncate">
+                        <span className="text-xs font-semibold tracking-tight truncate group-data-[collapsible=icon]:hidden">
                           Journal d'Activité Admin
                         </span>
                       </SidebarMenuButton>
@@ -581,7 +581,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
             } catch { }
           }}
           title="Glisser pour élargir/réduire la barre latérale (double-clic pour réinitialiser)"
-          className="hidden md:flex absolute top-0 right-0 bottom-0 w-1.5 cursor-col-resize z-50 items-center justify-center group/resizer hover:bg-indigo-500/20 active:bg-indigo-500/35 transition-colors"
+          className="hidden md:flex group-data-[collapsible=icon]:hidden absolute top-0 right-0 bottom-0 w-1.5 cursor-col-resize z-50 items-center justify-center group/resizer hover:bg-indigo-500/20 active:bg-indigo-500/35 transition-colors"
         >
           <div className="w-[2px] h-10 rounded-full bg-slate-300/60 dark:bg-slate-700/60 group-hover/resizer:bg-indigo-500 group-hover/resizer:h-16 transition-all" />
         </div>
@@ -601,7 +601,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
           <div className="flex items-center gap-4">
             <SidebarTrigger
               className="hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-all"
-              title="Masquer / Afficher la barre latérale (Ctrl+B)"
+              title="Réduire en icônes / Déplier la barre latérale (Ctrl+B)"
             />
             <div className="flex flex-col">
               <span className="text-[10px] font-black uppercase tracking-[0.2em] text-primary/60 leading-none mb-1">
