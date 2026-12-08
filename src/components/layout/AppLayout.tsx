@@ -17,6 +17,7 @@ import {
   SidebarMenuSub,
   SidebarMenuSubItem,
   SidebarMenuSubButton,
+  useSidebar,
 } from "@/components/ui/sidebar";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -357,235 +358,26 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
     <SidebarProvider
       defaultOpen={!isMobile}
       open={isMobile ? false : undefined}
-      style={{ "--sidebar-width": `${sidebarWidth}px`, "--sidebar-width-icon": "4rem" } as React.CSSProperties}
+      style={{ "--sidebar-width": `${sidebarWidth}px`, "--sidebar-width-icon": "3.5rem" } as React.CSSProperties}
       className={cn(isResizingSidebar && "[&_*]:!transition-none select-none")}
     >
-      <Sidebar
-        collapsible="icon"
-        side="left"
-        variant="sidebar"
-        className="z-40 border-r border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-slate-950"
-      >
-
-        {/* ── Header Brand ────────────────────────────────────────────── */}
-        <SidebarHeader className="p-4 border-b border-slate-100 dark:border-slate-800/80 group-data-[collapsible=icon]:p-2">
-          <div className="flex items-center justify-between gap-2 group-data-[collapsible=icon]:justify-center">
-            <Link href="/dashboard" className="flex items-center gap-2.5 min-w-0 group-data-[collapsible=icon]:justify-center">
-              <Logo className="h-10 w-10 group-data-[collapsible=icon]:h-8 group-data-[collapsible=icon]:w-8 shrink-0 transition-all duration-300" />
-              <span className="font-headline text-xl font-bold text-slate-900 dark:text-white truncate group-data-[collapsible=icon]:hidden">
-                ComplianceNav
-              </span>
-            </Link>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              onClick={toggleQuickSidebarWidth}
-              className="hidden md:inline-flex group-data-[collapsible=icon]:hidden h-7 w-7 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 shrink-0"
-              title={sidebarWidth > 290 ? "Rétrécir la largeur du menu (ou glisser le bord droit)" : "Élargir le menu (ou glisser le bord droit)"}
-            >
-              <ArrowLeftRight className="h-3.5 w-3.5" />
-            </Button>
-          </div>
-        </SidebarHeader>
-
-        {/* ── Content (Exact original order with vibrant colorful accents) ── */}
-        <SidebarContent className="p-2">
-          <ScrollArea className="h-full">
-            <SidebarMenu className="space-y-1">
-              {navItems.map((item) => {
-                const active = isItemActive(item);
-                const Icon = item.icon;
-
-                return (
-                  <SidebarMenuItem key={item.href}>
-                    <Link href={item.href}>
-                      <SidebarMenuButton
-                        isActive={active}
-                        tooltip={{ children: item.label, className: "font-semibold text-xs" }}
-                        className={cn(
-                          "h-11 rounded-xl transition-all duration-200 px-3 group/btn flex items-center gap-3 border border-transparent group-data-[collapsible=icon]:!size-10 group-data-[collapsible=icon]:!p-0 group-data-[collapsible=icon]:mx-auto group-data-[collapsible=icon]:justify-center",
-                          active
-                            ? cn(item.activeBg, item.activeBorder, item.activeText, "shadow-sm")
-                            : "hover:bg-slate-100/80 dark:hover:bg-slate-800/50 text-slate-700 dark:text-slate-300"
-                        )}
-                      >
-                        <div className={cn(
-                          "h-7 w-7 rounded-lg flex items-center justify-center shrink-0 transition-transform duration-200 group-hover/btn:scale-110",
-                          item.iconBg,
-                          item.iconColor
-                        )}>
-                          <Icon className="h-4 w-4" />
-                        </div>
-
-                        <span className={cn(
-                          "text-xs tracking-tight truncate group-data-[collapsible=icon]:hidden",
-                          active ? "font-bold" : "font-medium"
-                        )}>
-                          {item.label}
-                        </span>
-                      </SidebarMenuButton>
-                    </Link>
-
-                    {/* Sub-items */}
-                    {item.subItems && active && (
-                      <SidebarMenuSub className="ml-5 pl-2.5 border-l-2 border-slate-200 dark:border-slate-800 space-y-1 my-1 group-data-[collapsible=icon]:hidden">
-                        {item.subItems.map((subItem) => {
-                          const isSubActive = pathname === subItem.href.split('?')[0] && (
-                            !subItem.href.includes('?tab=') ||
-                            currentTab === subItem.href.split('?tab=')[1] ||
-                            (subItem.href.includes('?tab=table') && !currentTab) ||
-                            (subItem.href.includes('?tab=cartographie') && (!currentTab || currentTab === 'cartographie'))
-                          );
-                          const SubIcon = subItem.icon;
-
-                          return (
-                            <SidebarMenuSubItem key={subItem.href}>
-                              <SidebarMenuSubButton asChild className={cn(
-                                "h-8 rounded-lg transition-all duration-200 px-2.5 text-xs font-semibold",
-                                isSubActive
-                                  ? subItem.label === "DMR"
-                                    ? "bg-orange-500/15 text-orange-700 dark:text-orange-300 font-bold"
-                                    : subItem.label === "Plan d'actions"
-                                      ? "bg-blue-500/15 text-blue-700 dark:text-blue-300 font-bold"
-                                      : subItem.label === "Registre Veille Réglementaire"
-                                        ? "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-bold"
-                                        : (subItem.label === "Cartographie des Risques LBA/FT" || subItem.label === "Cartographie des Risques")
-                                          ? "bg-rose-500/15 text-rose-700 dark:text-rose-300 font-bold"
-                                          : "bg-slate-200/70 dark:bg-slate-800 text-slate-900 dark:text-white font-bold"
-                                  : "text-slate-500 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-100/60 dark:hover:bg-slate-800/40"
-                              )}>
-                                <Link href={subItem.href} className="flex items-center gap-2 w-full">
-                                  <SubIcon className={cn(
-                                    "h-3.5 w-3.5 shrink-0",
-                                    isSubActive
-                                      ? subItem.label === "DMR"
-                                        ? "text-orange-600"
-                                        : subItem.label === "Plan d'actions"
-                                          ? "text-blue-600"
-                                          : subItem.label === "Registre Veille Réglementaire"
-                                            ? "text-indigo-600"
-                                            : (subItem.label === "Cartographie des Risques LBA/FT" || subItem.label === "Cartographie des Risques")
-                                              ? "text-rose-600"
-                                              : "text-slate-900 dark:text-white"
-                                      : "text-slate-400"
-                                  )} />
-                                  <span className="truncate">{subItem.label}</span>
-                                </Link>
-                              </SidebarMenuSubButton>
-                            </SidebarMenuSubItem>
-                          );
-                        })}
-                      </SidebarMenuSub>
-                    )}
-                  </SidebarMenuItem>
-                );
-              })}
-
-              {/* Admin Section (Original order & structure) */}
-              {user && userIsAdmin && (
-                <>
-                  <div className="px-3 py-2 mt-3 group-data-[collapsible=icon]:hidden">
-                    <p className="text-[10px] font-black uppercase tracking-widest text-primary/60">Administration</p>
-                  </div>
-                  <SidebarMenuItem>
-                    <Link href="/settings/admin/activity">
-                      <SidebarMenuButton
-                        isActive={pathname.startsWith('/settings/admin/activity')}
-                        tooltip={{ children: "Journal d'Activité Admin", className: "font-semibold text-xs" }}
-                        className={cn(
-                          "h-11 rounded-xl transition-all duration-200 px-3 group/btn flex items-center gap-3 border border-transparent group-data-[collapsible=icon]:!size-10 group-data-[collapsible=icon]:!p-0 group-data-[collapsible=icon]:mx-auto group-data-[collapsible=icon]:justify-center",
-                          pathname.startsWith('/settings/admin/activity')
-                            ? "bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300 font-bold shadow-sm"
-                            : "hover:bg-slate-100/80 dark:hover:bg-slate-800/50 text-slate-700 dark:text-slate-300"
-                        )}
-                      >
-                        <div className="h-7 w-7 rounded-lg bg-amber-500/10 dark:bg-amber-500/20 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover/btn:scale-110">
-                          <Activity className="h-4 w-4" />
-                        </div>
-                        <span className="text-xs font-semibold tracking-tight truncate group-data-[collapsible=icon]:hidden">
-                          Journal d'Activité Admin
-                        </span>
-                      </SidebarMenuButton>
-                    </Link>
-                  </SidebarMenuItem>
-                </>
-              )}
-            </SidebarMenu>
-          </ScrollArea>
-        </SidebarContent>
-
-        {/* ── Footer ─────────────────────────────────────────────────── */}
-        <SidebarFooter className="p-3 border-t border-slate-100 dark:border-slate-800 group-data-[collapsible=icon]:justify-center">
-          {isLoaded ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="ghost" className="flex items-center gap-2.5 w-full justify-start p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 group-data-[collapsible=icon]:w-auto group-data-[collapsible=icon]:justify-center">
-                  <div className="relative shrink-0">
-                    <Avatar className="h-8 w-8 ring-1 ring-slate-200 dark:ring-slate-700">
-                      <AvatarFallback className="bg-gradient-to-br from-emerald-600 to-teal-700 text-white font-bold text-xs">
-                        {user ? getInitials(user.name) : 'U'}
-                      </AvatarFallback>
-                    </Avatar>
-                    <span className="absolute bottom-0 right-0 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-900" />
-                  </div>
-                  <div className="group-data-[collapsible=icon]:hidden text-left flex-1 min-w-0">
-                    <p className="text-xs font-bold text-slate-800 dark:text-slate-200 truncate leading-tight">{user?.name}</p>
-                    <p className="text-[10px] text-slate-400 truncate leading-tight mt-0.5">{displayRole}</p>
-                  </div>
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent side="right" align="start" className="w-56 rounded-xl shadow-lg border-slate-200 dark:border-slate-800">
-                <DropdownMenuLabel className="font-body text-xs">Mon Compte</DropdownMenuLabel>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem asChild className="font-body cursor-pointer text-xs">
-                  <Link href="/settings" className="flex items-center gap-2">
-                    <Settings className="h-4 w-4 text-slate-500" />
-                    <span>Paramètres</span>
-                  </Link>
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  onClick={() => logout()}
-                  className="font-body text-xs text-red-600 hover:!text-red-600 focus:!text-red-600 focus:!bg-red-50 dark:text-red-500 dark:hover:!text-red-500 dark:focus:!text-red-500 dark:focus:!bg-red-900/50 cursor-pointer flex items-center gap-2"
-                >
-                  <LogOut className="h-4 w-4" />
-                  <span>Déconnexion</span>
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : (
-            <div className="flex items-center gap-2 w-full justify-start p-2 group-data-[collapsible=icon]:w-auto group-data-[collapsible=icon]:justify-center">
-              <Skeleton className="h-8 w-8 rounded-full" />
-              <div className="group-data-[collapsible=icon]:hidden space-y-1">
-                <Skeleton className="h-4 w-20" />
-                <Skeleton className="h-3 w-24" />
-              </div>
-            </div>
-          )}
-        </SidebarFooter>
-
-        {/* Poignée verticale de redimensionnement sur le bord droit */}
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Élargir ou réduire la barre latérale"
-          onMouseDown={(e) => {
-            e.preventDefault();
-            setIsResizingSidebar(true);
-          }}
-          onDoubleClick={() => {
-            setSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
-            try {
-              localStorage.setItem("compliance_sidebar_width", String(DEFAULT_SIDEBAR_WIDTH));
-            } catch { }
-          }}
-          title="Glisser pour élargir/réduire la barre latérale (double-clic pour réinitialiser)"
-          className="hidden md:flex group-data-[collapsible=icon]:hidden absolute top-0 right-0 bottom-0 w-1.5 cursor-col-resize z-50 items-center justify-center group/resizer hover:bg-indigo-500/20 active:bg-indigo-500/35 transition-colors"
-        >
-          <div className="w-[2px] h-10 rounded-full bg-slate-300/60 dark:bg-slate-700/60 group-hover/resizer:bg-indigo-500 group-hover/resizer:h-16 transition-all" />
-        </div>
-      </Sidebar>
+      <AppSidebarShell
+        pathname={pathname}
+        currentTab={currentTab}
+        sidebarWidth={sidebarWidth}
+        setSidebarWidth={setSidebarWidth}
+        defaultSidebarWidth={DEFAULT_SIDEBAR_WIDTH}
+        isResizingSidebar={isResizingSidebar}
+        setIsResizingSidebar={setIsResizingSidebar}
+        toggleQuickSidebarWidth={toggleQuickSidebarWidth}
+        isItemActive={isItemActive}
+        user={user}
+        userIsAdmin={userIsAdmin}
+        isLoaded={isLoaded}
+        displayRole={displayRole}
+        getInitials={getInitials}
+        logout={logout}
+      />
 
       {/* ── Main Inset ──────────────────────────────────────────────── */}
       <SidebarInset className="flex flex-col min-w-0 overflow-x-hidden">
@@ -667,5 +459,286 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
         <GlobalCommandSearch />
       </SidebarInset>
     </SidebarProvider>
+  );
+}
+
+function AppSidebarShell({
+  pathname,
+  currentTab,
+  sidebarWidth,
+  setSidebarWidth,
+  defaultSidebarWidth,
+  isResizingSidebar,
+  setIsResizingSidebar,
+  toggleQuickSidebarWidth,
+  isItemActive,
+  user,
+  userIsAdmin,
+  isLoaded,
+  displayRole,
+  getInitials,
+  logout,
+}: {
+  pathname: string;
+  currentTab: string | null;
+  sidebarWidth: number;
+  setSidebarWidth: React.Dispatch<React.SetStateAction<number>>;
+  defaultSidebarWidth: number;
+  isResizingSidebar: boolean;
+  setIsResizingSidebar: React.Dispatch<React.SetStateAction<boolean>>;
+  toggleQuickSidebarWidth: () => void;
+  isItemActive: (item: NavItem) => boolean;
+  user: any;
+  userIsAdmin: boolean;
+  isLoaded: boolean;
+  displayRole: string | undefined;
+  getInitials: (name: string) => string;
+  logout: () => void;
+}) {
+  const { state, isMobile } = useSidebar();
+  const isCollapsed = state === "collapsed" && !isMobile;
+
+  return (
+    <Sidebar
+      collapsible="icon"
+      side="left"
+      variant="sidebar"
+      className={cn(
+        "z-40 border-r border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-slate-950 overflow-x-hidden",
+        isResizingSidebar && "!transition-none"
+      )}
+    >
+      {/* ── Header Brand ────────────────────────────────────────────── */}
+      <SidebarHeader className={cn("border-b border-slate-100 dark:border-slate-800/80", isCollapsed ? "p-2" : "p-4")}>
+        <div className={cn("flex items-center gap-2", isCollapsed ? "justify-center" : "justify-between")}>
+          <Link href="/dashboard" className={cn("flex items-center gap-2.5 min-w-0", isCollapsed && "justify-center")}>
+            <Logo className={cn("shrink-0 transition-all duration-300", isCollapsed ? "h-8 w-8" : "h-10 w-10")} />
+            {!isCollapsed && (
+              <span className="font-headline text-xl font-bold text-slate-900 dark:text-white truncate">
+                ComplianceNav
+              </span>
+            )}
+          </Link>
+          {!isCollapsed && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={toggleQuickSidebarWidth}
+              className="hidden md:inline-flex h-7 w-7 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 shrink-0"
+              title={sidebarWidth > 290 ? "Rétrécir la largeur du menu (ou glisser le bord droit)" : "Élargir le menu (ou glisser le bord droit)"}
+            >
+              <ArrowLeftRight className="h-3.5 w-3.5" />
+            </Button>
+          )}
+        </div>
+      </SidebarHeader>
+
+      {/* ── Content ── */}
+      <SidebarContent className={cn(isCollapsed ? "px-1 py-2 overflow-x-hidden" : "p-2")}>
+        <ScrollArea className="h-full">
+          <SidebarMenu className="space-y-1">
+            {navItems.map((item) => {
+              const active = isItemActive(item);
+              const Icon = item.icon;
+
+              return (
+                <SidebarMenuItem key={item.href}>
+                  <Link href={item.href}>
+                    <SidebarMenuButton
+                      isActive={active}
+                      tooltip={{ children: item.label, className: "font-semibold text-xs" }}
+                      className={cn(
+                        "h-11 rounded-xl transition-all duration-200 group/btn flex items-center border border-transparent",
+                        isCollapsed ? "!w-10 !h-10 !p-0 mx-auto justify-center" : "px-3 gap-3",
+                        active
+                          ? cn(item.activeBg, item.activeBorder, item.activeText, "shadow-sm")
+                          : "hover:bg-slate-100/80 dark:hover:bg-slate-800/50 text-slate-700 dark:text-slate-300"
+                      )}
+                    >
+                      <div className={cn(
+                        "h-7 w-7 rounded-lg flex items-center justify-center shrink-0 transition-transform duration-200 group-hover/btn:scale-110",
+                        item.iconBg,
+                        item.iconColor
+                      )}>
+                        <Icon className="h-4 w-4" />
+                      </div>
+
+                      {!isCollapsed && (
+                        <span className={cn("text-xs tracking-tight truncate", active ? "font-bold" : "font-medium")}>
+                          {item.label}
+                        </span>
+                      )}
+                    </SidebarMenuButton>
+                  </Link>
+
+                  {!isCollapsed && item.subItems && active && (
+                    <SidebarMenuSub className="ml-5 pl-2.5 border-l-2 border-slate-200 dark:border-slate-800 space-y-1 my-1">
+                      {item.subItems.map((subItem) => {
+                        const isSubActive = pathname === subItem.href.split('?')[0] && (
+                          !subItem.href.includes('?tab=') ||
+                          currentTab === subItem.href.split('?tab=')[1] ||
+                          (subItem.href.includes('?tab=table') && !currentTab) ||
+                          (subItem.href.includes('?tab=cartographie') && (!currentTab || currentTab === 'cartographie'))
+                        );
+                        const SubIcon = subItem.icon;
+
+                        return (
+                          <SidebarMenuSubItem key={subItem.href}>
+                            <SidebarMenuSubButton asChild className={cn(
+                              "h-8 rounded-lg transition-all duration-200 px-2.5 text-xs font-semibold",
+                              isSubActive
+                                ? subItem.label === "DMR"
+                                  ? "bg-orange-500/15 text-orange-700 dark:text-orange-300 font-bold"
+                                  : subItem.label === "Plan d'actions"
+                                    ? "bg-blue-500/15 text-blue-700 dark:text-blue-300 font-bold"
+                                    : subItem.label === "Registre Veille Réglementaire"
+                                      ? "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-bold"
+                                      : (subItem.label === "Cartographie des Risques LBA/FT" || subItem.label === "Cartographie des Risques")
+                                        ? "bg-rose-500/15 text-rose-700 dark:text-rose-300 font-bold"
+                                        : "bg-slate-200/70 dark:bg-slate-800 text-slate-900 dark:text-white font-bold"
+                                : "text-slate-500 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-100/60 dark:hover:bg-slate-800/40"
+                            )}>
+                              <Link href={subItem.href} className="flex items-center gap-2 w-full">
+                                <SubIcon className={cn(
+                                  "h-3.5 w-3.5 shrink-0",
+                                  isSubActive
+                                    ? subItem.label === "DMR"
+                                      ? "text-orange-600"
+                                      : subItem.label === "Plan d'actions"
+                                        ? "text-blue-600"
+                                        : subItem.label === "Registre Veille Réglementaire"
+                                          ? "text-indigo-600"
+                                          : (subItem.label === "Cartographie des Risques LBA/FT" || subItem.label === "Cartographie des Risques")
+                                            ? "text-rose-600"
+                                            : "text-slate-900 dark:text-white"
+                                    : "text-slate-400"
+                                )} />
+                                <span className="truncate">{subItem.label}</span>
+                              </Link>
+                            </SidebarMenuSubButton>
+                          </SidebarMenuSubItem>
+                        );
+                      })}
+                    </SidebarMenuSub>
+                  )}
+                </SidebarMenuItem>
+              );
+            })}
+
+            {user && userIsAdmin && (
+              <>
+                {!isCollapsed && (
+                  <div className="px-3 py-2 mt-3">
+                    <p className="text-[10px] font-black uppercase tracking-widest text-primary/60">Administration</p>
+                  </div>
+                )}
+                <SidebarMenuItem>
+                  <Link href="/settings/admin/activity">
+                    <SidebarMenuButton
+                      isActive={pathname.startsWith('/settings/admin/activity')}
+                      tooltip={{ children: "Journal d'Activité Admin", className: "font-semibold text-xs" }}
+                      className={cn(
+                        "h-11 rounded-xl transition-all duration-200 group/btn flex items-center border border-transparent",
+                        isCollapsed ? "!w-10 !h-10 !p-0 mx-auto justify-center mt-2" : "px-3 gap-3",
+                        pathname.startsWith('/settings/admin/activity')
+                          ? "bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300 font-bold shadow-sm"
+                          : "hover:bg-slate-100/80 dark:hover:bg-slate-800/50 text-slate-700 dark:text-slate-300"
+                      )}
+                    >
+                      <div className="h-7 w-7 rounded-lg bg-amber-500/10 dark:bg-amber-500/20 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover/btn:scale-110">
+                        <Activity className="h-4 w-4" />
+                      </div>
+                      {!isCollapsed && (
+                        <span className="text-xs font-semibold tracking-tight truncate">
+                          Journal d'Activité Admin
+                        </span>
+                      )}
+                    </SidebarMenuButton>
+                  </Link>
+                </SidebarMenuItem>
+              </>
+            )}
+          </SidebarMenu>
+        </ScrollArea>
+      </SidebarContent>
+
+      {/* ── Footer ─────────────────────────────────────────────────── */}
+      <SidebarFooter className={cn("border-t border-slate-100 dark:border-slate-800", isCollapsed ? "p-2 flex justify-center" : "p-3")}>
+        {isLoaded ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" className={cn("flex items-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800", isCollapsed ? "w-10 h-10 p-0 justify-center mx-auto" : "gap-2.5 w-full justify-start p-2")}>
+                <div className="relative shrink-0">
+                  <Avatar className="h-8 w-8 ring-1 ring-slate-200 dark:ring-slate-700">
+                    <AvatarFallback className="bg-gradient-to-br from-emerald-600 to-teal-700 text-white font-bold text-xs">
+                      {user ? getInitials(user.name) : 'U'}
+                    </AvatarFallback>
+                  </Avatar>
+                  <span className="absolute bottom-0 right-0 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-900" />
+                </div>
+                {!isCollapsed && (
+                  <div className="text-left flex-1 min-w-0">
+                    <p className="text-xs font-bold text-slate-800 dark:text-slate-200 truncate leading-tight">{user?.name}</p>
+                    <p className="text-[10px] text-slate-400 truncate leading-tight mt-0.5">{displayRole}</p>
+                  </div>
+                )}
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent side="right" align="start" className="w-56 rounded-xl shadow-lg border-slate-200 dark:border-slate-800">
+              <DropdownMenuLabel className="font-body text-xs">Mon Compte</DropdownMenuLabel>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem asChild className="font-body cursor-pointer text-xs">
+                <Link href="/settings" className="flex items-center gap-2">
+                  <Settings className="h-4 w-4 text-slate-500" />
+                  <span>Paramètres</span>
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onClick={() => logout()}
+                className="font-body text-xs text-red-600 hover:!text-red-600 focus:!text-red-600 focus:!bg-red-50 dark:text-red-500 dark:hover:!text-red-500 dark:focus:!text-red-500 dark:focus:!bg-red-900/50 cursor-pointer flex items-center gap-2"
+              >
+                <LogOut className="h-4 w-4" />
+                <span>Déconnexion</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : (
+          <div className={cn("flex items-center gap-2 p-2", isCollapsed ? "justify-center" : "w-full justify-start")}>
+            <Skeleton className="h-8 w-8 rounded-full" />
+            {!isCollapsed && (
+              <div className="space-y-1">
+                <Skeleton className="h-4 w-20" />
+                <Skeleton className="h-3 w-24" />
+              </div>
+            )}
+          </div>
+        )}
+      </SidebarFooter>
+
+      {/* Poignée verticale de redimensionnement quand déplié */}
+      {!isCollapsed && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Élargir ou réduire la barre latérale"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            setIsResizingSidebar(true);
+          }}
+          onDoubleClick={() => {
+            setSidebarWidth(defaultSidebarWidth);
+            try {
+              localStorage.setItem("compliance_sidebar_width", String(defaultSidebarWidth));
+            } catch { }
+          }}
+          title="Glisser pour élargir/réduire la barre latérale (double-clic pour réinitialiser)"
+          className="hidden md:flex absolute top-0 right-0 bottom-0 w-1.5 cursor-col-resize z-50 items-center justify-center group/resizer hover:bg-indigo-500/20 active:bg-indigo-500/35 transition-colors"
+        >
+          <div className="w-[2px] h-10 rounded-full bg-slate-300/60 dark:bg-slate-700/60 group-hover/resizer:bg-indigo-500 group-hover/resizer:h-16 transition-all" />
+        </div>
+      )}
+    </Sidebar>
   );
 }
