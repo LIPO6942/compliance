@@ -45,7 +45,6 @@ import {
   BookX,
   Activity,
   GraduationCap,
-  ArrowLeftRight,
 } from "lucide-react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import {
@@ -310,14 +309,6 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
     };
   }, [isResizingSidebar]);
 
-  const toggleQuickSidebarWidth = () => {
-    const next = sidebarWidth > 290 ? DEFAULT_SIDEBAR_WIDTH : 340;
-    setSidebarWidth(next);
-    try {
-      localStorage.setItem("compliance_sidebar_width", String(next));
-    } catch { }
-  };
-
   const newAlertsCount = React.useMemo(() => {
     return identifiedRegulations.filter(reg => reg.status === 'Nouveau').length;
   }, [identifiedRegulations]);
@@ -364,12 +355,10 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
       <AppSidebarShell
         pathname={pathname}
         currentTab={currentTab}
-        sidebarWidth={sidebarWidth}
         setSidebarWidth={setSidebarWidth}
         defaultSidebarWidth={DEFAULT_SIDEBAR_WIDTH}
         isResizingSidebar={isResizingSidebar}
         setIsResizingSidebar={setIsResizingSidebar}
-        toggleQuickSidebarWidth={toggleQuickSidebarWidth}
         isItemActive={isItemActive}
         user={user}
         userIsAdmin={userIsAdmin}
@@ -465,12 +454,10 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
 function AppSidebarShell({
   pathname,
   currentTab,
-  sidebarWidth,
   setSidebarWidth,
   defaultSidebarWidth,
   isResizingSidebar,
   setIsResizingSidebar,
-  toggleQuickSidebarWidth,
   isItemActive,
   user,
   userIsAdmin,
@@ -481,12 +468,10 @@ function AppSidebarShell({
 }: {
   pathname: string;
   currentTab: string | null;
-  sidebarWidth: number;
   setSidebarWidth: React.Dispatch<React.SetStateAction<number>>;
   defaultSidebarWidth: number;
   isResizingSidebar: boolean;
   setIsResizingSidebar: React.Dispatch<React.SetStateAction<boolean>>;
-  toggleQuickSidebarWidth: () => void;
   isItemActive: (item: NavItem) => boolean;
   user: any;
   userIsAdmin: boolean;
@@ -520,19 +505,6 @@ function AppSidebarShell({
             )}
           </Link>
           <div className={cn("flex items-center gap-1", isCollapsed && "flex-col")}>
-            {!isCollapsed && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                onClick={toggleQuickSidebarWidth}
-                className="hidden md:inline-flex h-7 w-7 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 shrink-0"
-                title={sidebarWidth > 290 ? "Rétrécir la largeur du menu (ou glisser le bord droit)" : "Élargir le menu (ou glisser le bord droit)"}
-                aria-label={sidebarWidth > 290 ? "Rétrécir la largeur du menu" : "Élargir le menu"}
-              >
-                <ArrowLeftRight className="h-3.5 w-3.5" />
-              </Button>
-            )}
             <SidebarTrigger
               className="hidden md:inline-flex rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 shrink-0"
               title={isCollapsed ? "Afficher le menu complet" : "Masquer les libellés et garder les icônes"}
