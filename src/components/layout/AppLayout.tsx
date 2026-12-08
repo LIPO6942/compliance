@@ -380,10 +380,6 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
         {/* ── Sticky Top Header ────────────────────────────────────────── */}
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b bg-white/70 dark:bg-slate-900/70 backdrop-blur-md px-3 sm:px-6 md:px-8 border-slate-200/60 dark:border-slate-800/60 min-w-0 overflow-hidden">
           <div className="flex items-center gap-4">
-            <SidebarTrigger
-              className="hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-all"
-              title="Réduire en icônes / Déplier la barre latérale (Ctrl+B)"
-            />
             <div className="flex flex-col">
               <span className="text-[10px] font-black uppercase tracking-[0.2em] text-primary/60 leading-none mb-1">
                 Gouvernance & Conformité
