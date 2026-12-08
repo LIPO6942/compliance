@@ -27,8 +27,13 @@ import {
   ChevronUp,
   Link2,
   ShieldCheck,
+  ClipboardList,
 } from 'lucide-react';
 import Link from 'next/link';
+import {
+  CreateActionAndDeadlineModal,
+  type ComplianceActionPrefill,
+} from '@/components/non-conformite/CreateActionAndDeadlineModal';
 import { useDocuments } from '@/contexts/DocumentsContext';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -72,6 +77,28 @@ export function RegulatoryRegisterTable({
   const [selectedAuthority, setSelectedAuthority] = useState<string>('all');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
   const [expandedRows, setExpandedRows] = useState<Record<number, boolean>>({ 1: true, 7: true, 8: true });
+  const [actionModalOpen, setActionModalOpen] = useState(false);
+  const [actionModalPrefill, setActionModalPrefill] = useState<ComplianceActionPrefill | null>(null);
+
+  const openActionModalForItem = (item: RegulatoryWatchItem) => {
+    const descParts = [
+      item.obligation ? `Obligation : ${item.obligation}` : '',
+      item.ecartConstat ? `Écart constaté : ${item.ecartConstat}` : '',
+      item.articlesCles ? `Articles clés : ${item.articlesCles}` : '',
+      item.responsableAction || item.responsable ? `Responsable : ${item.responsableAction || item.responsable}` : '',
+    ].filter(Boolean);
+    setActionModalPrefill({
+      title: item.actionCorrective
+        ? item.actionCorrective
+        : `Mise en conformité : ${item.referenceTexte}`,
+      source: item.autorite || item.source || 'CGA',
+      deadline: item.echeance,
+      suggestedDomain: `${item.domaine || ''} ${item.sousDomaine || ''} ${item.processus || ''}`,
+      regulatoryRef: `${item.typeTexte ? `${item.typeTexte} — ` : ''}${item.referenceTexte}${item.dateTexte ? ` (${item.dateTexte})` : ''}`,
+      description: descParts.join('\n'),
+    });
+    setActionModalOpen(true);
+  };
 
   // Unique dropdown options
   const domains = useMemo(() => {
@@ -498,6 +525,15 @@ export function RegulatoryRegisterTable({
                             <Button
                               variant="ghost"
                               size="icon"
+                              onClick={() => openActionModalForItem(item)}
+                              className="h-7 w-7 rounded-lg text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/50"
+                              title="Créer une échéance Dashboard & tâche Plan de Conformité"
+                            >
+                              <Calendar className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
                               onClick={() => onEdit(item)}
                               className="h-7 w-7 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/50"
                               title="Modifier les détails"
@@ -735,8 +771,17 @@ export function RegulatoryRegisterTable({
                                 </div>
                               </div>
 
-                              {/* Footer Edit Button */}
-                              <div className="flex justify-end pt-1">
+                              {/* Footer Action & Edit Buttons */}
+                              <div className="flex justify-end items-center gap-2 flex-wrap pt-1">
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => openActionModalForItem(item)}
+                                  className="h-8 text-xs font-bold gap-1.5 rounded-lg border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300"
+                                >
+                                  <ClipboardList className="h-3.5 w-3.5" />
+                                  + Échéance &amp; Plan d&apos;action
+                                </Button>
                                 <Button
                                   size="sm"
                                   variant="outline"
@@ -759,6 +804,12 @@ export function RegulatoryRegisterTable({
           </table>
         </div>
       </Card>
+
+      <CreateActionAndDeadlineModal
+        open={actionModalOpen}
+        onOpenChange={setActionModalOpen}
+        prefill={actionModalPrefill}
+      />
     </div>
   );
 }

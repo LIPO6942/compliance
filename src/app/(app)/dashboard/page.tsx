@@ -47,6 +47,7 @@ import { Calendar } from "@/components/ui/calendar";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { CreateActionAndDeadlineModal, type ComplianceActionPrefill } from "@/components/non-conformite/CreateActionAndDeadlineModal";
 
 const complianceStatusBaseColors = {
   conforme: "#10b981", // emerald-500
@@ -139,9 +140,17 @@ export default function DashboardPage() {
     return item.source === 'BCT' || item.flashType === 'BCT' || bankingKeywords.some(kw => text.includes(kw));
   }, [isInsuranceItem]);
 
-  // Flux d'actualités affichables : on exclut TOUT texte concernant SEULEMENT les banques
+  // Flux d'actualités affichables : on exclut TOUT texte purement bancaire ou bruit administratif (consultations ERP, appels d'offres, concours...)
   const displayableNews = React.useMemo(() => {
-    return news.filter(n => !isPureBankingOnly(n));
+    const adminNoiseRx = /avis de consultation|consultation n°|appel d['’]offres?|march[ée] public|cahier des charges|d[ée]signation d['’]un consultant|consultant \(erp\)|concours externe|concours interne|ouverture de concours|avis de recrutement/i;
+    return news.filter(n => {
+      if (isPureBankingOnly(n)) return false;
+      const text = `${n.title || ''} ${n.description || ''}`;
+      if (adminNoiseRx.test(text) && !/\b(décret|arrêté|circulaire|règlement n°|loi n°|lcb-ft|lab-ft|blanchiment)\b/i.test(text)) {
+        return false;
+      }
+      return true;
+    });
   }, [news, isPureBankingOnly]);
 
   const tunisiaNewsCount = React.useMemo(() => displayableNews.filter(n => n.isHighPriority || n.country === 'TN').length, [displayableNews]);
@@ -172,6 +181,19 @@ export default function DashboardPage() {
   }, [filteredNews, newsModalSearch]);
 
   const [dismissedFlashIds, setDismissedFlashIds] = React.useState<string[]>([]);
+  const [flashActionModalOpen, setFlashActionModalOpen] = React.useState(false);
+  const [flashActionPrefill, setFlashActionPrefill] = React.useState<ComplianceActionPrefill | null>(null);
+
+  const handleOpenFlashActionModal = (item: NewsItem) => {
+    setFlashActionPrefill({
+      title: `Mise en conformité : ${item.title}`,
+      source: item.flashType || item.source || "CGA",
+      regulatoryRef: `${item.title}${item.date ? ` (${item.date})` : ""}`,
+      description: item.description || item.title,
+      suggestedDomain: `${item.sector || ""} ${item.title}`,
+    });
+    setFlashActionModalOpen(true);
+  };
 
   React.useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -183,7 +205,13 @@ export default function DashboardPage() {
   }, []);
 
   const activeFlash = React.useMemo(() => {
-    return displayableNews.find(n => (n.isFlash || n.source === 'JORT' || n.source === 'CGA' || (n.source === 'BCT' && isInsuranceItem(n))) && !dismissedFlashIds.includes(n.id));
+    const cgaNormativeRx = /r[eè]glement|avenant|circulaire|lcb-ft|lab-ft|blanchiment|agr[eé]ment|norme|loi|d[eé]cret|arr[eê]t[eé]|sanction|gel des avoirs|code des assurances/i;
+    return displayableNews.find(n => (
+      n.isFlash ||
+      n.source === 'JORT' ||
+      (n.source === 'CGA' && cgaNormativeRx.test(n.title || '')) ||
+      (n.source === 'BCT' && isInsuranceItem(n))
+    ) && !dismissedFlashIds.includes(n.id));
   }, [displayableNews, dismissedFlashIds, isInsuranceItem]);
 
   const handleDismissFlash = (id: string) => {
@@ -1295,7 +1323,7 @@ export default function DashboardPage() {
         pctExisting,
         numberOfMonths
       };
-    // Normalize dependency check for delegationStats
+      // Normalize dependency check for delegationStats
     }).sort((a, b) => b.pctMissing - a.pctMissing);
   }, [regtoolsHistory, activeAnnualYear]);
 
@@ -1815,6 +1843,16 @@ export default function DashboardPage() {
                   >
                     <BrainCircuit className="h-3.5 w-3.5" />
                     Analyser (IA)
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => handleOpenFlashActionModal(activeFlash)}
+                    className="h-8 text-xs font-bold text-cyan-200 hover:text-white hover:bg-cyan-500/20 rounded-xl gap-1.5"
+                    title="Créer une échéance Dashboard et une tâche Plan de Conformité"
+                  >
+                    <CalendarIcon className="h-3.5 w-3.5" />
+                    + Échéance / Plan
                   </Button>
                 </div>
                 <button
@@ -3806,6 +3844,12 @@ export default function DashboardPage() {
         )}
 
       </div>
+
+      <CreateActionAndDeadlineModal
+        open={flashActionModalOpen}
+        onOpenChange={setFlashActionModalOpen}
+        prefill={flashActionPrefill}
+      />
     </TooltipProvider>
   );
 }

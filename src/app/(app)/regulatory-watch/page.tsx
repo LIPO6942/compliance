@@ -12,7 +12,8 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { analyzeRegulationAction, fetchDocumentTextForAnalysisAction, type FetchDocumentTextResult } from "./actions";
 import { useToast } from "@/hooks/use-toast";
-import { AlertCircle, CheckCircle, Sparkles, FileText, Tag, ListChecks, X, ThumbsUp, Trash2, PlusCircle, Zap, ShieldCheck, Search, BrainCircuit, Globe, Loader2 } from "lucide-react";
+import { AlertCircle, CheckCircle, Sparkles, FileText, Tag, ListChecks, X, ThumbsUp, Trash2, PlusCircle, Zap, ShieldCheck, Search, BrainCircuit, Globe, Loader2, Calendar } from "lucide-react";
+import { CreateActionAndDeadlineModal, type ComplianceActionPrefill } from "@/components/non-conformite/CreateActionAndDeadlineModal";
 import { Badge } from "@/components/ui/badge";
 import { useIdentifiedRegulations } from "@/contexts/IdentifiedRegulationsContext";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -41,6 +42,38 @@ export default function RegulatoryWatchPage() {
   const [currentKeywords, setCurrentKeywords] = React.useState<string[]>([]);
   const { toast } = useToast();
   const { addIdentifiedRegulation } = useIdentifiedRegulations();
+  const [actionModalOpen, setActionModalOpen] = React.useState(false);
+  const [actionModalPrefill, setActionModalPrefill] = React.useState<ComplianceActionPrefill | null>(null);
+
+  const handleOpenActionModalFromAnalysis = () => {
+    if (!analysisResult) return;
+    const firstLine = (currentRegulationText || "")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l.length > 5 && !/^https?:\/\//i.test(l)) || "Texte réglementaire analysé";
+    const cleanedTitle = firstLine.replace(/^Titre\s*:\s*/i, "").trim();
+    const summaryLines = Object.entries(analysisResult)
+      .slice(0, 4)
+      .map(([kw, pts]) => `[${kw}]\n- ${(pts || []).slice(0, 3).join("\n- ")}`)
+      .join("\n\n");
+
+    setActionModalPrefill({
+      title: `Mise en conformité : ${cleanedTitle}`,
+      source: /CGA/i.test(currentRegulationText)
+        ? "CGA"
+        : /CTAF/i.test(currentRegulationText)
+          ? "CTAF"
+          : /CNLCT/i.test(currentRegulationText)
+            ? "CNLCT"
+            : /JORT/i.test(currentRegulationText)
+              ? "JORT"
+              : "CGA",
+      suggestedDomain: currentKeywords.join(" "),
+      regulatoryRef: cleanedTitle,
+      description: summaryLines,
+    });
+    setActionModalOpen(true);
+  };
 
   const { keywords: keywordOptions, loading: keywordsLoading, addKeyword, removeKeyword } = useKeywords();
   const { legalBases } = useLegalBases();
@@ -528,9 +561,12 @@ export default function RegulatoryWatchPage() {
               <CardTitle className="text-4xl font-black font-headline tracking-tight uppercase italic">Intelligence <span className="text-primary">Report</span></CardTitle>
               <CardDescription className="text-base font-medium mt-1">Interprétation cognitive générée par l'assistant Conformité.</CardDescription>
             </div>
-            <div className="flex gap-4 w-full md:w-auto">
+            <div className="flex flex-wrap gap-3 w-full md:w-auto">
               <Button size="lg" variant="outline" className="flex-1 md:flex-none h-14 rounded-2xl border-rose-200 text-rose-600 font-black uppercase text-xs tracking-widest hover:bg-rose-50" onClick={handleRejectSuggestions}>
                 <X className="mr-2 h-4 w-4" /> Rejeter
+              </Button>
+              <Button size="lg" variant="outline" className="flex-1 md:flex-none h-14 rounded-2xl border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300 font-black uppercase text-xs tracking-widest" onClick={handleOpenActionModalFromAnalysis}>
+                <Calendar className="mr-2 h-4 w-4" /> + Échéance &amp; Plan
               </Button>
               <Button size="lg" className="flex-1 md:flex-none h-14 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black uppercase text-xs tracking-widest shadow-xl shadow-emerald-500/20" onClick={handleConfirmAndIntegrate}>
                 <ThumbsUp className="mr-2 h-4 w-4" /> Intégrer au Vault
@@ -558,6 +594,12 @@ export default function RegulatoryWatchPage() {
           </CardContent>
         </Card>
       )}
+
+      <CreateActionAndDeadlineModal
+        open={actionModalOpen}
+        onOpenChange={setActionModalOpen}
+        prefill={actionModalPrefill}
+      />
     </div>
   );
 }

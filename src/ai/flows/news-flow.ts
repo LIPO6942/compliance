@@ -168,8 +168,30 @@ function isForeignOrOffTopic(title: string, description: string = ''): boolean {
     return foreignNoise.some(kw => text.includes(kw));
 }
 
+function isAdministrativeOrProcurementNoise(title: string, description: string = ''): boolean {
+    const text = `${title} ${description}`.toLowerCase();
+    const adminNoise = [
+        'avis de consultation', 'consultation n°', 'consultation pour',
+        'appel d\'offres', 'appel d’offres', 'appel d\'offre', 'appel d’offre',
+        'cahier des charges', 'avis d\'adjudication', 'avis d’adjudication',
+        'marché public', 'marchés publics', 'demande de prix', 'fourniture et installation',
+        'désignation d\'un consultant', 'désignation d’un consultant', 'recrutement d\'un consultant',
+        'consultant (erp)', 'consultant erp', 'solution erp', 'progiciel erp',
+        'concours externe', 'concours externes', 'concours interne', 'ouverture de concours',
+        'avis de recrutement', 'résultats du concours', 'liste des admis',
+        'acquisition de matériel', 'achat de matériel', 'location de véhicule', 'travaux d\'aménagement',
+        'إعلان استشارة', 'طلب عروض', 'مناظرة خارجية', 'انتداب'
+    ];
+    if (!adminNoise.some(kw => text.includes(kw))) return false;
+    const isActualRegulation = /\b(décret|arrêté|circulaire|règlement n°|loi n°|lcb-ft|lab-ft|blanchiment)\b/i.test(text);
+    return !isActualRegulation;
+}
+
 function isIrrelevantNoise(title: string, description: string = ''): boolean {
     if (isForeignOrOffTopic(title, description)) {
+        return true;
+    }
+    if (isAdministrativeOrProcurementNoise(title, description)) {
         return true;
     }
     // Si c'est un article JORT sans aucun lien avec l'assurance ou la conformité/LCB-FT, l'exclure immédiatement
@@ -843,7 +865,7 @@ async function fetchCgaDirectDocs(): Promise<{ items: NewsItem[]; freeRefs: Offi
             }
         }
 
-        // Actualités récentes de la page d'accueil CGA (hors concours/visites protocolaires si besoin, mais dates exactes)
+        // Actualités récentes de la page d'accueil CGA (hors concours/consultations ERP/appels d'offres)
         if (homeRes) {
             const sliderRegex = /<div class="lof-item">[\s\S]*?<h3 class="lof-title"[^>]*><a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a><\/h3>\s*([\s\S]*?)<a[^>]*class="readmore"/gi;
             let sm: RegExpExecArray | null;
@@ -853,11 +875,12 @@ async function fetchCgaDirectDocs(): Promise<{ items: NewsItem[]; freeRefs: Offi
                 const summary = decodeHtmlEntities(sm[3]);
                 const fullUrl = relHref.startsWith('http') ? relHref : `https://www.cga.gov.tn/${relHref}`;
                 if (!summary || seenUrls.has(fullUrl)) continue;
+                if (isAdministrativeOrProcurementNoise(summary)) continue;
                 const parsedDate = parseFrenchDateToIso(dateTitle);
                 if (!parsedDate || parsedDate < '2026-01-01') continue;
 
                 seenUrls.add(fullUrl);
-                const isRecentFlash = (nowMs - new Date(parsedDate).getTime()) <= flashWindowMs && /r[eè]glement|avenant|circulaire|lcb-ft|agr[eé]ment|portail|assurance/i.test(summary);
+                const isRecentFlash = (nowMs - new Date(parsedDate).getTime()) <= flashWindowMs && /r[eè]glement|avenant|circulaire|lcb-ft|lab-ft|agr[eé]ment|portail|norme|code des assurances/i.test(summary);
                 items.push({
                     id: fullUrl,
                     title: summary,
@@ -1191,7 +1214,11 @@ async function translateNewsItem(item: NewsItem): Promise<NewsItem> {
 
 // Détection automatique des textes officiels et alertes flash (JORT Assurances/Conformité, CGA, BCT, CTAF)
 function detectRegulatoryFlash(title: string, description: string, source: string): { isFlash: boolean; flashType?: 'JORT' | 'CGA' | 'BCT' | 'CTAF' } {
+    if (isIrrelevantNoise(title, description)) {
+        return { isFlash: false };
+    }
     const text = (title + " " + (description || '')).toLowerCase();
+    const titleLower = title.toLowerCase();
     const isOfficialText = text.includes('décret') || text.includes('decret') || text.includes('circulaire') || text.includes('arrêté') || text.includes('arrete') || text.includes('loi n°') || text.includes('loi organique') || text.includes('décision') || text.includes('décision générale') || text.includes('منشور') || text.includes('مرسوم') || text.includes('قرار');
 
     if (isJortText(title, description, source)) {
@@ -1201,7 +1228,7 @@ function detectRegulatoryFlash(title: string, description: string, source: strin
         return { isFlash: false };
     }
     if (source === 'CGA' || text.includes('cga') || text.includes('comité général des assurances') || text.includes('الهيئة العامة للتأمين')) {
-        if (isOfficialText || text.includes('assurance') || text.includes('réforme') || text.includes('lcb-ft') || text.includes('règlement')) {
+        if (isOfficialText || /\b(lcb-ft|lab-ft|règlement|avenant|réforme|sanction|gel des avoirs|intermédiaire|portail|norme)\b/i.test(titleLower)) {
             return { isFlash: true, flashType: 'CGA' };
         }
     }
@@ -1342,6 +1369,7 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
     // RÈGLE 2 : Exclure tout texte JORT sans lien avec la conformité / veille réglementaire des assurances.
     // RÈGLE 3 : Écarter les archives antérieures à 2026 (sauf fin 2025/2026) pour garder un flux d'actualités récent.
     const displayableNews = scoredNews.filter(item => {
+        if (isIrrelevantNoise(item.title, item.description || '')) return false;
         if (isPureBankingOnly(item)) return false;
         if (isJortText(item.title, item.description || '', item.source) && !isInsuranceComplianceText(item.title, item.description || '')) {
             return false;
