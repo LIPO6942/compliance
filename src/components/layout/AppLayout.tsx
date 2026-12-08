@@ -44,6 +44,7 @@ import {
   BookX,
   Activity,
   GraduationCap,
+  ArrowLeftRight,
 } from "lucide-react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import {
@@ -261,6 +262,61 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
 
   const { news } = useNews();
 
+  const DEFAULT_SIDEBAR_WIDTH = 256;
+  const MIN_SIDEBAR_WIDTH = 200;
+  const MAX_SIDEBAR_WIDTH = 460;
+  const [sidebarWidth, setSidebarWidth] = React.useState<number>(DEFAULT_SIDEBAR_WIDTH);
+  const [isResizingSidebar, setIsResizingSidebar] = React.useState(false);
+
+  React.useEffect(() => {
+    try {
+      const saved = localStorage.getItem("compliance_sidebar_width");
+      if (saved) {
+        const parsed = parseInt(saved, 10);
+        if (!Number.isNaN(parsed) && parsed >= MIN_SIDEBAR_WIDTH && parsed <= MAX_SIDEBAR_WIDTH) {
+          setSidebarWidth(parsed);
+        }
+      }
+    } catch { }
+  }, []);
+
+  React.useEffect(() => {
+    if (!isResizingSidebar) return;
+    document.body.style.cursor = "col-resize";
+
+    const handleMouseMove = (e: MouseEvent) => {
+      const clamped = Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, e.clientX));
+      setSidebarWidth(clamped);
+    };
+
+    const handleMouseUp = () => {
+      setIsResizingSidebar(false);
+      document.body.style.cursor = "";
+      setSidebarWidth((latest) => {
+        try {
+          localStorage.setItem("compliance_sidebar_width", String(latest));
+        } catch { }
+        return latest;
+      });
+    };
+
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+    return () => {
+      document.body.style.cursor = "";
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+    };
+  }, [isResizingSidebar]);
+
+  const toggleQuickSidebarWidth = () => {
+    const next = sidebarWidth > 290 ? DEFAULT_SIDEBAR_WIDTH : 340;
+    setSidebarWidth(next);
+    try {
+      localStorage.setItem("compliance_sidebar_width", String(next));
+    } catch { }
+  };
+
   const newAlertsCount = React.useMemo(() => {
     return identifiedRegulations.filter(reg => reg.status === 'Nouveau').length;
   }, [identifiedRegulations]);
@@ -298,17 +354,39 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <SidebarProvider defaultOpen={!isMobile} open={isMobile ? false : undefined}>
-      <Sidebar collapsible="icon" side="left" variant="sidebar" className="z-40 border-r border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-slate-950">
+    <SidebarProvider
+      defaultOpen={!isMobile}
+      open={isMobile ? false : undefined}
+      style={{ "--sidebar-width": `${sidebarWidth}px` } as React.CSSProperties}
+      className={cn(isResizingSidebar && "[&_*]:!transition-none select-none")}
+    >
+      <Sidebar
+        collapsible="offcanvas"
+        side="left"
+        variant="sidebar"
+        className="z-40 border-r border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-slate-950"
+      >
 
         {/* ── Header Brand ────────────────────────────────────────────── */}
         <SidebarHeader className="p-4 border-b border-slate-100 dark:border-slate-800/80">
-          <Link href="/dashboard" className="flex items-center gap-2.5 group-data-[collapsible=icon]:justify-center">
-            <Logo className="h-10 w-10 group-data-[collapsible=icon]:h-8 group-data-[collapsible=icon]:w-8 transition-all duration-300" />
-            <span className="font-headline text-xl font-bold text-slate-900 dark:text-white group-data-[collapsible=icon]:hidden">
-              ComplianceNav
-            </span>
-          </Link>
+          <div className="flex items-center justify-between gap-2">
+            <Link href="/dashboard" className="flex items-center gap-2.5 min-w-0">
+              <Logo className="h-10 w-10 shrink-0 transition-all duration-300" />
+              <span className="font-headline text-xl font-bold text-slate-900 dark:text-white truncate">
+                ComplianceNav
+              </span>
+            </Link>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={toggleQuickSidebarWidth}
+              className="hidden md:inline-flex h-7 w-7 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 shrink-0"
+              title={sidebarWidth > 290 ? "Rétrécir la largeur du menu (ou glisser le bord droit)" : "Élargir le menu (ou glisser le bord droit)"}
+            >
+              <ArrowLeftRight className="h-3.5 w-3.5" />
+            </Button>
+          </div>
         </SidebarHeader>
 
         {/* ── Content (Exact original order with vibrant colorful accents) ── */}
@@ -486,6 +564,27 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
             </div>
           )}
         </SidebarFooter>
+
+        {/* Poignée verticale de redimensionnement sur le bord droit */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Élargir ou réduire la barre latérale"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            setIsResizingSidebar(true);
+          }}
+          onDoubleClick={() => {
+            setSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
+            try {
+              localStorage.setItem("compliance_sidebar_width", String(DEFAULT_SIDEBAR_WIDTH));
+            } catch { }
+          }}
+          title="Glisser pour élargir/réduire la barre latérale (double-clic pour réinitialiser)"
+          className="hidden md:flex absolute top-0 right-0 bottom-0 w-1.5 cursor-col-resize z-50 items-center justify-center group/resizer hover:bg-indigo-500/20 active:bg-indigo-500/35 transition-colors"
+        >
+          <div className="w-[2px] h-10 rounded-full bg-slate-300/60 dark:bg-slate-700/60 group-hover/resizer:bg-indigo-500 group-hover/resizer:h-16 transition-all" />
+        </div>
       </Sidebar>
 
       {/* ── Main Inset ──────────────────────────────────────────────── */}
@@ -500,7 +599,10 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
         {/* ── Sticky Top Header ────────────────────────────────────────── */}
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b bg-white/70 dark:bg-slate-900/70 backdrop-blur-md px-3 sm:px-6 md:px-8 border-slate-200/60 dark:border-slate-800/60 min-w-0 overflow-hidden">
           <div className="flex items-center gap-4">
-            <SidebarTrigger className="hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-all" />
+            <SidebarTrigger
+              className="hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-all"
+              title="Masquer / Afficher la barre latérale (Ctrl+B)"
+            />
             <div className="flex flex-col">
               <span className="text-[10px] font-black uppercase tracking-[0.2em] text-primary/60 leading-none mb-1">
                 Gouvernance & Conformité

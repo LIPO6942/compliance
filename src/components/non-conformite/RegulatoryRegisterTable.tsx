@@ -76,7 +76,7 @@ export function RegulatoryRegisterTable({
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
   const [selectedAuthority, setSelectedAuthority] = useState<string>('all');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
-  const [expandedRows, setExpandedRows] = useState<Record<number, boolean>>({ 1: true, 7: true, 8: true });
+  const [expandedRows, setExpandedRows] = useState<Record<number, boolean>>({});
   const [actionModalOpen, setActionModalOpen] = useState(false);
   const [actionModalPrefill, setActionModalPrefill] = useState<ComplianceActionPrefill | null>(null);
 

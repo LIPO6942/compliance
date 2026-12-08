@@ -230,7 +230,8 @@ export default function NonConformitePage() {
   const [activeTab, setActiveTab] = useState<'registre' | 'matrice' | 'analyse'>('registre');
   const [filterLevel, setFilterLevel] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>({ R01: true, R03: true, R05: true });
+  const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>({});
+  const [showMethodology, setShowMethodology] = useState<boolean>(false);
 
   // Dialog state for adding/editing risks
   const [isDialogOpen, setIsDialogOpen] = useState(false);
@@ -694,41 +695,54 @@ export default function NonConformitePage() {
           ))}
         </div>
 
-        {/* ── Methodological Framework Note ────────────────────────────────── */}
+        {/* ── Methodological Framework Note (plié par défaut) ────────────────────────────────── */}
         <Card className="border border-indigo-100 dark:border-indigo-900/60 bg-gradient-to-r from-indigo-50/60 via-purple-50/40 to-slate-50/60 dark:from-indigo-950/30 dark:via-purple-950/20 dark:to-slate-900/40 rounded-2xl">
           <CardContent className="p-4 sm:p-5">
-            <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between">
-              <div className="flex gap-3.5 items-start">
+            <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center justify-between">
+              <div className="flex gap-3.5 items-center">
                 <div className="h-9 w-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-md shadow-indigo-500/20">
                   <BookOpen className="h-5 w-5" />
                 </div>
                 <div>
-                  <p className="text-xs font-black text-indigo-900 dark:text-indigo-200 flex items-center gap-2">
-                    <span>1. Méthodologie d'Évaluation des Risques de Non-Conformité</span>
+                  <p className="text-xs font-black text-indigo-900 dark:text-indigo-200 flex items-center gap-2 flex-wrap">
+                    <span>1. Règles &amp; Méthodologie d&apos;Évaluation des Risques LBA/FT</span>
                     <Badge variant="outline" className="text-[9px] font-mono border-indigo-200 text-indigo-700 dark:text-indigo-300">
                       P (1-3) × I (1-3) = Score (1-9)
                     </Badge>
                   </p>
-                  <p className="text-xs text-indigo-800/80 dark:text-indigo-300/80 mt-1 leading-relaxed">
-                    Identique à la cartographie générale : la criticité est obtenue par le produit de la <strong>Probabilité</strong> (1: Faible, 2: Modérée, 3: Élevée) et de l'<strong>Impact</strong> (1: Faible, 2: Modéré, 3: Élevé).
-                    Seuils : <strong>Score ≥ 6</strong> → 🔴 Élevé | <strong>Score 3–4</strong> → 🟠 Moyen | <strong>Score 1–2</strong> → 🟢 Faible.
-                  </p>
                 </div>
               </div>
 
-              {/* Referentials pills */}
-              <div className="flex flex-wrap gap-1.5 shrink-0">
-                <Badge className="bg-white/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 text-[10px] font-semibold">
-                  Loi n° 2015-26
-                </Badge>
-                <Badge className="bg-white/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 text-[10px] font-semibold">
-                  Règlement CGA 2019-02
-                </Badge>
-                <Badge className="bg-white/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 text-[10px] font-semibold">
-                  Décret 2019-419
-                </Badge>
+              <div className="flex items-center gap-2 flex-wrap shrink-0">
+                <div className="flex flex-wrap gap-1.5">
+                  <Badge className="bg-white/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 text-[10px] font-semibold">
+                    Loi n° 2015-26
+                  </Badge>
+                  <Badge className="bg-white/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 text-[10px] font-semibold">
+                    Règlement CGA 2019-02
+                  </Badge>
+                  <Badge className="bg-white/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 text-[10px] font-semibold">
+                    Décret 2019-419
+                  </Badge>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setShowMethodology((prev) => !prev)}
+                  className="h-8 px-3 rounded-lg text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100/60 dark:hover:bg-indigo-900/40 font-bold text-xs gap-1.5"
+                >
+                  <span>{showMethodology ? 'Masquer les règles' : 'Afficher les règles'}</span>
+                  {showMethodology ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                </Button>
               </div>
             </div>
+
+            {showMethodology && (
+              <p className="text-xs text-indigo-800/80 dark:text-indigo-300/80 mt-3 pt-3 border-t border-indigo-100 dark:border-indigo-900/50 leading-relaxed">
+                Identique à la cartographie générale : la criticité est obtenue par le produit de la <strong>Probabilité</strong> (1: Faible, 2: Modérée, 3: Élevée) et de l&apos;<strong>Impact</strong> (1: Faible, 2: Modéré, 3: Élevé).
+                Seuils : <strong>Score ≥ 6</strong> → 🔴 Élevé | <strong>Score 3–4</strong> → 🟠 Moyen | <strong>Score 1–2</strong> → 🟢 Faible.
+              </p>
+            )}
           </CardContent>
         </Card>
 

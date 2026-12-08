@@ -1,17 +1,19 @@
 'use client';
 
-import React from 'react';
-import { ExternalLink, Globe, Shield, BookCheck, CheckCircle2 } from 'lucide-react';
+import React, { useState } from 'react';
+import { ExternalLink, Globe, Shield, CheckCircle2, ChevronDown, ChevronUp } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { REGULATORY_SOURCES_DATA } from '@/types/regulatoryWatch';
 
 export function RegulatorySourcesCard() {
+  const [isOpen, setIsOpen] = useState(false);
+
   return (
     <Card className="border border-slate-200/80 dark:border-slate-800 shadow-md rounded-2xl overflow-hidden bg-white dark:bg-slate-900">
       <CardHeader className="p-5 pb-3 border-b border-slate-100 dark:border-slate-800">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-3">
             <div className="h-10 w-10 rounded-xl bg-gradient-to-tr from-sky-500 to-blue-600 text-white flex items-center justify-center shadow-md shadow-sky-500/20">
               <Globe className="h-5 w-5" />
@@ -25,12 +27,24 @@ export function RegulatorySourcesCard() {
               </CardDescription>
             </div>
           </div>
-          <Badge variant="outline" className="text-xs font-mono font-bold text-sky-700 dark:text-sky-300 border-sky-300">
-            {REGULATORY_SOURCES_DATA.length} Référentiels Officiels
-          </Badge>
+          <div className="flex items-center gap-2">
+            <Badge variant="outline" className="text-xs font-mono font-bold text-sky-700 dark:text-sky-300 border-sky-300">
+              {REGULATORY_SOURCES_DATA.length} Référentiels Officiels
+            </Badge>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setIsOpen(!isOpen)}
+              className="h-8 px-3 rounded-lg text-sky-700 dark:text-sky-300 hover:bg-sky-100/60 dark:hover:bg-sky-900/40 font-bold text-xs gap-1.5"
+            >
+              <span>{isOpen ? 'Masquer' : 'Afficher les règles'}</span>
+              {isOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+            </Button>
+          </div>
         </div>
       </CardHeader>
 
+      {isOpen && (
       <CardContent className="p-5">
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {REGULATORY_SOURCES_DATA.map((src, idx) => (
@@ -78,6 +92,7 @@ export function RegulatorySourcesCard() {
           ))}
         </div>
       </CardContent>
+      )}
     </Card>
   );
 }
