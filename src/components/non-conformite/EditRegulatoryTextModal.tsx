@@ -90,6 +90,7 @@ export function EditRegulatoryTextModal({
         linkedDocumentIds: item.linkedDocumentIds || [],
         linkedControlRefs: item.linkedControlRefs || [],
       });
+      setAlsoCreatePlanAndDeadline(false);
     } else if (draftItem) {
       setFormData({
         ...draftItem,
@@ -100,44 +101,43 @@ export function EditRegulatoryTextModal({
       setAlsoCreatePlanAndDeadline(true);
     } else {
       setAlsoCreatePlanAndDeadline(false);
+      setFormData({
+        id: nextId,
+        domaine: 'Assurance Vie / Capitalisation',
+        sousDomaine: '',
+        typeTexte: 'Règlement CGA',
+        referenceTexte: '',
+        dateTexte: new Date().toISOString().split('T')[0],
+        autorite: 'CGA',
+        objet: '',
+        articlesCles: '',
+        processus: '',
+        obligation: '',
+        responsable: '',
+        controleConformite: '',
+        frequence: 'Annuelle',
+        preuve: '',
+        etatConformite: 'À déterminer',
+        applicabilite: 'Oui',
+        ecartConstat: '',
+        actionCorrective: '',
+        responsableAction: '',
+        echeance: '',
+        statutAction: 'Non démarrée',
+        source: 'CGA',
+        sourceUrl: '',
+        observations: '',
+        linkedDocumentIds: [],
+        linkedControlRefs: [],
+      });
     }
+
     const validCats = (planData || []).filter((c) => c.subCategories && c.subCategories.length > 0);
     if (validCats.length > 0) {
       setTargetCategoryId((prev) => prev || validCats[0].id);
       setTargetSubCategoryId((prev) => prev || validCats[0].subCategories[0].id);
     }
-  } else {
-    setFormData({
-      id: nextId,
-      domaine: 'Assurance Vie / Capitalisation',
-      sousDomaine: '',
-      typeTexte: 'Règlement CGA',
-      referenceTexte: '',
-      dateTexte: new Date().toISOString().split('T')[0],
-    autorite: 'CGA',
-    objet: '',
-    articlesCles: '',
-    processus: '',
-    obligation: '',
-    responsable: '',
-    controleConformite: '',
-    frequence: 'Annuelle',
-    preuve: '',
-    etatConformite: 'À déterminer',
-    applicabilite: 'Oui',
-    ecartConstat: '',
-    actionCorrective: '',
-    responsableAction: '',
-    echeance: '',
-    statutAction: 'Non démarrée',
-    source: 'CGA',
-    sourceUrl: '',
-    observations: '',
-    linkedDocumentIds: [],
-    linkedControlRefs: [],
-      });
-    }
-  }, [item, draftItem, nextId, open]);
+  }, [item, draftItem, nextId, open, planData]);
 
 const toggleLinkedDoc = (docId: string) => {
   const current = formData.linkedDocumentIds || [];
