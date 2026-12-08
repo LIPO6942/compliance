@@ -510,7 +510,7 @@ function AppSidebarShell({
     >
       {/* ── Header Brand ────────────────────────────────────────────── */}
       <SidebarHeader className={cn("border-b border-slate-100 dark:border-slate-800/80", isCollapsed ? "p-2" : "p-4")}>
-        <div className={cn("flex items-center gap-2", isCollapsed ? "justify-center" : "justify-between")}>
+        <div className={cn("flex items-center gap-2", isCollapsed ? "flex-col justify-center" : "justify-between")}>
           <Link href="/dashboard" className={cn("flex items-center gap-2.5 min-w-0", isCollapsed && "justify-center")}>
             <Logo className={cn("shrink-0 transition-all duration-300", isCollapsed ? "h-8 w-8" : "h-10 w-10")} />
             {!isCollapsed && (
@@ -519,18 +519,26 @@ function AppSidebarShell({
               </span>
             )}
           </Link>
-          {!isCollapsed && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              onClick={toggleQuickSidebarWidth}
-              className="hidden md:inline-flex h-7 w-7 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 shrink-0"
-              title={sidebarWidth > 290 ? "Rétrécir la largeur du menu (ou glisser le bord droit)" : "Élargir le menu (ou glisser le bord droit)"}
-            >
-              <ArrowLeftRight className="h-3.5 w-3.5" />
-            </Button>
-          )}
+          <div className={cn("flex items-center gap-1", isCollapsed && "flex-col")}>
+            {!isCollapsed && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                onClick={toggleQuickSidebarWidth}
+                className="hidden md:inline-flex h-7 w-7 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 shrink-0"
+                title={sidebarWidth > 290 ? "Rétrécir la largeur du menu (ou glisser le bord droit)" : "Élargir le menu (ou glisser le bord droit)"}
+                aria-label={sidebarWidth > 290 ? "Rétrécir la largeur du menu" : "Élargir le menu"}
+              >
+                <ArrowLeftRight className="h-3.5 w-3.5" />
+              </Button>
+            )}
+            <SidebarTrigger
+              className="hidden md:inline-flex rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 shrink-0"
+              title={isCollapsed ? "Afficher le menu complet" : "Masquer les libellés et garder les icônes"}
+              aria-label={isCollapsed ? "Afficher le menu complet" : "Masquer les libellés et garder les icônes"}
+            />
+          </div>
         </div>
       </SidebarHeader>
 
