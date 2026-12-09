@@ -256,7 +256,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
   const { teamMembers } = useTeam();
   const { isAdmin } = useActivityLog();
   const { identifiedRegulations } = useIdentifiedRegulations();
-  const { updateOverride, overrides, baselineOverrides } = useMatrixConfig();
+  const { updateOverride, overrides, baselineOverrides, loading: matrixConfigLoading } = useMatrixConfig();
   const { toast } = useToast();
   const [savingCountryListKey, setSavingCountryListKey] = React.useState<string | null>(null);
 
@@ -532,12 +532,12 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                               type="button"
                               size="sm"
                               variant="secondary"
-                              disabled={isSaving || allMentionsSaved}
+                              disabled={matrixConfigLoading || isSaving || allMentionsSaved}
                               onClick={() => void addCountryListNotesToMatrix(item)}
                               className="h-7 border border-white/40 bg-white/95 px-2.5 text-[10px] font-bold text-rose-800 hover:bg-rose-50"
                             >
                               <Plus className="mr-1 h-3 w-3" />
-                              {isSaving ? "Enregistrement…" : allMentionsSaved ? "Mentions ajoutées" : "Ajouter à la matrice"}
+                              {matrixConfigLoading ? "Chargement des paramètres…" : isSaving ? "Enregistrement…" : allMentionsSaved ? "Mentions ajoutées" : "Ajouter à la matrice"}
                             </Button>
                           )}
                         </div>
