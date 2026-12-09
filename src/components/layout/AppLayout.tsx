@@ -33,7 +33,7 @@ import {
   LogOut,
   BellRing,
   Users,
-  Map,
+  Map as MapIcon,
   AlertTriangle,
   Workflow,
   List,
@@ -135,7 +135,7 @@ const navItems: NavItem[] = [
   },
   {
     href: "/risk-mapping",
-    icon: Map,
+    icon: MapIcon,
     label: "Cartographie des Risques ABR",
     title: "Cartographie des Risques ABR",
     iconColor: "text-amber-500 dark:text-amber-400",
