@@ -908,6 +908,7 @@ export default function DashboardPage() {
       forex: "Devises",
       highvalue: "Capital élevé",
       fraud: "Fraude",
+      countrylistnotes: "Note ajoutée",
       cap: "Capitalisation",
       complex: "Contrôle complexe",
       noncompliance: "Non-soumission",
