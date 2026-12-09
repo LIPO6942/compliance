@@ -1384,7 +1384,10 @@ function detectCountryListChange(item: NewsItem): NonNullable<NewsItem["countryL
     const hasRemoved = /\b(?:remov(?:e|es|ed|ing)|delist(?:s|ed|ing)?|drop(?:s|ped|ping)?|withdraw(?:s|n|ing)?|no longer|taken off|retir(?:e|é|és|ée|ées)|déclass(?:e|é|és|ée|ées)|exclu(?:t|e|es|s)|sorti(?:e|es|s)|supprim(?:e|é|és|ée|ées))\b/i.test(text);
     if (!hasAdded && !hasRemoved) return undefined;
 
-    const countries = extractCountryListNames(text);
+    const titleCountries = extractCountryListNames([item.originalTitle, item.title].filter(Boolean).join(" "));
+    const countries = titleCountries.length > 0
+        ? titleCountries
+        : extractCountryListNames(item.description || "");
     const action = hasAdded && hasRemoved ? "updated" : hasAdded ? "added" : "removed";
     const identity = countries.length > 0
         ? countries.join("|")
@@ -1534,26 +1537,53 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
         return true;
     });
 
-    // Une annonce de changement de liste peut remonter par plusieurs médias. Garder une seule entrée
-    // par autorité, liste, sens du changement et pays concernés, en privilégiant la source officielle.
-    const countryListUpdatesByKey = new Map<string, NewsItem>();
+    // Une annonce peut remonter par plusieurs médias avec des titres ou des extraits différents.
+    // Regrouper les variantes proches par autorité, liste, date de publication et pays concernés.
     const sourceRank = (item: NewsItem) =>
         item.source === 'UE' || item.source === 'FATF' || item.source === 'GAFI'
             || /finance\.ec\.europa\.eu|eur-lex\.europa\.eu|fatf-gafi\.org/i.test(item.url || '')
             ? 2
             : 1;
 
-    for (const item of displayableNews) {
-        const change = item.countryListChange;
-        if (!change) continue;
-        const existing = countryListUpdatesByKey.get(change.key);
-        if (!existing || sourceRank(item) > sourceRank(existing)) {
-            countryListUpdatesByKey.set(change.key, item);
+    const listUpdateCandidates = displayableNews
+        .filter((item) => item.countryListChange)
+        .sort((a, b) => sourceRank(b) - sourceRank(a) || new Date(b.date).getTime() - new Date(a.date).getTime());
+
+    const deduplicatedListUpdates: NewsItem[] = [];
+    const isDuplicateListAnnouncement = (left: NewsItem, right: NewsItem) => {
+        const leftChange = left.countryListChange;
+        const rightChange = right.countryListChange;
+        if (!leftChange || !rightChange
+            || leftChange.authority !== rightChange.authority
+            || leftChange.listType !== rightChange.listType) {
+            return false;
+        }
+        if (leftChange.key === rightChange.key) return true;
+
+        const leftDate = new Date(left.date).getTime();
+        const rightDate = new Date(right.date).getTime();
+        if (Number.isNaN(leftDate) || Number.isNaN(rightDate)) return false;
+        const daysApart = Math.abs(leftDate - rightDate) / (24 * 60 * 60 * 1000);
+        if (daysApart > 30) return false;
+
+        const sharedCountries = leftChange.countries.filter((country) => rightChange.countries.includes(country));
+        const compatibleDirection = leftChange.action === rightChange.action
+            || leftChange.action === 'updated'
+            || rightChange.action === 'updated';
+
+        if (sharedCountries.length > 0) return compatibleDirection;
+        return daysApart <= 2 && compatibleDirection;
+    };
+
+    for (const item of listUpdateCandidates) {
+        if (!deduplicatedListUpdates.some((existing) => isDuplicateListAnnouncement(existing, item))) {
+            deduplicatedListUpdates.push(item);
         }
     }
 
+    const selectedListUpdateItems = new Set(deduplicatedListUpdates);
     const deduplicatedDisplayableNews = displayableNews.filter((item) =>
-        !item.countryListChange || countryListUpdatesByKey.get(item.countryListChange.key) === item
+        !item.countryListChange || selectedListUpdateItems.has(item)
     );
 
     // Séparer Tunisie et International pour garantir la fraîcheur ET la présence des deux volets
