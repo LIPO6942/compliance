@@ -683,6 +683,9 @@ export function RiskMatrixTab() {
       const terrorism = userOv.terrorism !== undefined ? (userOv.terrorism as boolean) : (baseOv.terrorism !== undefined ? (baseOv.terrorism as boolean) : c.terrorism);
       const otherDominant = userOv.otherDominant !== undefined ? (userOv.otherDominant as boolean) : (baseOv.otherDominant !== undefined ? (baseOv.otherDominant as boolean) : defaultOtherDominant);
       const other = userOv.other !== undefined ? String(userOv.other) : (baseOv.other !== undefined ? String(baseOv.other) : c.other);
+      const countryListNotes = userOv.countryListNotes !== undefined
+        ? String(userOv.countryListNotes)
+        : (baseOv.countryListNotes !== undefined ? String(baseOv.countryListNotes) : "");
 
       const merged = {
         ...c,
@@ -693,6 +696,7 @@ export function RiskMatrixTab() {
         terrorism,
         otherDominant,
         other,
+        countryListNotes,
       };
 
       const otherCount = [
