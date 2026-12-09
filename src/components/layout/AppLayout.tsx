@@ -45,7 +45,6 @@ import {
   BookX,
   Activity,
   GraduationCap,
-  ArrowLeftRight,
 } from "lucide-react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import {
@@ -310,14 +309,6 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
     };
   }, [isResizingSidebar]);
 
-  const toggleQuickSidebarWidth = () => {
-    const next = sidebarWidth > 290 ? DEFAULT_SIDEBAR_WIDTH : 340;
-    setSidebarWidth(next);
-    try {
-      localStorage.setItem("compliance_sidebar_width", String(next));
-    } catch { }
-  };
-
   const newAlertsCount = React.useMemo(() => {
     return identifiedRegulations.filter(reg => reg.status === 'Nouveau').length;
   }, [identifiedRegulations]);
@@ -364,12 +355,10 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
       <AppSidebarShell
         pathname={pathname}
         currentTab={currentTab}
-        sidebarWidth={sidebarWidth}
         setSidebarWidth={setSidebarWidth}
         defaultSidebarWidth={DEFAULT_SIDEBAR_WIDTH}
         isResizingSidebar={isResizingSidebar}
         setIsResizingSidebar={setIsResizingSidebar}
-        toggleQuickSidebarWidth={toggleQuickSidebarWidth}
         isItemActive={isItemActive}
         user={user}
         userIsAdmin={userIsAdmin}
@@ -391,10 +380,6 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
         {/* ── Sticky Top Header ────────────────────────────────────────── */}
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b bg-white/70 dark:bg-slate-900/70 backdrop-blur-md px-3 sm:px-6 md:px-8 border-slate-200/60 dark:border-slate-800/60 min-w-0 overflow-hidden">
           <div className="flex items-center gap-4">
-            <SidebarTrigger
-              className="hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-all"
-              title="Réduire en icônes / Déplier la barre latérale (Ctrl+B)"
-            />
             <div className="flex flex-col">
               <span className="text-[10px] font-black uppercase tracking-[0.2em] text-primary/60 leading-none mb-1">
                 Gouvernance & Conformité
@@ -465,12 +450,10 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
 function AppSidebarShell({
   pathname,
   currentTab,
-  sidebarWidth,
   setSidebarWidth,
   defaultSidebarWidth,
   isResizingSidebar,
   setIsResizingSidebar,
-  toggleQuickSidebarWidth,
   isItemActive,
   user,
   userIsAdmin,
@@ -481,12 +464,10 @@ function AppSidebarShell({
 }: {
   pathname: string;
   currentTab: string | null;
-  sidebarWidth: number;
   setSidebarWidth: React.Dispatch<React.SetStateAction<number>>;
   defaultSidebarWidth: number;
   isResizingSidebar: boolean;
   setIsResizingSidebar: React.Dispatch<React.SetStateAction<boolean>>;
-  toggleQuickSidebarWidth: () => void;
   isItemActive: (item: NavItem) => boolean;
   user: any;
   userIsAdmin: boolean;
@@ -510,7 +491,7 @@ function AppSidebarShell({
     >
       {/* ── Header Brand ────────────────────────────────────────────── */}
       <SidebarHeader className={cn("border-b border-slate-100 dark:border-slate-800/80", isCollapsed ? "p-2" : "p-4")}>
-        <div className={cn("flex items-center gap-2", isCollapsed ? "justify-center" : "justify-between")}>
+        <div className={cn("flex items-center gap-2", isCollapsed ? "flex-col justify-center" : "justify-between")}>
           <Link href="/dashboard" className={cn("flex items-center gap-2.5 min-w-0", isCollapsed && "justify-center")}>
             <Logo className={cn("shrink-0 transition-all duration-300", isCollapsed ? "h-8 w-8" : "h-10 w-10")} />
             {!isCollapsed && (
@@ -519,18 +500,13 @@ function AppSidebarShell({
               </span>
             )}
           </Link>
-          {!isCollapsed && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              onClick={toggleQuickSidebarWidth}
-              className="hidden md:inline-flex h-7 w-7 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 shrink-0"
-              title={sidebarWidth > 290 ? "Rétrécir la largeur du menu (ou glisser le bord droit)" : "Élargir le menu (ou glisser le bord droit)"}
-            >
-              <ArrowLeftRight className="h-3.5 w-3.5" />
-            </Button>
-          )}
+          <div className={cn("flex items-center gap-1", isCollapsed && "flex-col")}>
+            <SidebarTrigger
+              className="hidden md:inline-flex rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 shrink-0"
+              title={isCollapsed ? "Afficher le menu complet" : "Masquer les libellés et garder les icônes"}
+              aria-label={isCollapsed ? "Afficher le menu complet" : "Masquer les libellés et garder les icônes"}
+            />
+          </div>
         </div>
       </SidebarHeader>
 
