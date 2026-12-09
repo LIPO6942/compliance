@@ -231,6 +231,8 @@ export interface CountryListChange {
   listType: "black-list" | "grey-list" | "eu-high-risk";
   action: "added" | "removed" | "updated";
   countries: string[];
+  addedCountries?: string[];
+  removedCountries?: string[];
   key: string;
 }
 
