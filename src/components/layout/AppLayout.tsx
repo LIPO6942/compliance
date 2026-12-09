@@ -71,6 +71,9 @@ import { DeviceApprovalModal } from "@/components/auth/DeviceApprovalModal";
 import { DeviceApprovalHeaderTrigger } from "@/components/auth/DeviceApprovalHeaderTrigger";
 import { GlobalCommandSearch, GlobalSearchTrigger } from "@/components/layout/GlobalCommandSearch";
 import { useNews } from "@/contexts/NewsContext";
+import { useMatrixConfig } from "@/contexts/MatrixConfigContext";
+import { useToast } from "@/hooks/use-toast";
+import { parseCountryListMatrixNotes, resolveCountryMatrixNames, type CountryListMatrixNote } from "@/lib/country-list-notes";
 
 interface NavItem {
   href: string;
@@ -252,6 +255,9 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
   const { teamMembers } = useTeam();
   const { isAdmin } = useActivityLog();
   const { identifiedRegulations } = useIdentifiedRegulations();
+  const { updateOverride, overrides, baselineOverrides, loading: matrixConfigLoading } = useMatrixConfig();
+  const { toast } = useToast();
+  const [savingCountryListKey, setSavingCountryListKey] = React.useState<string | null>(null);
 
   const userIsAdmin = user ? isAdmin(user.authEmail || user.email || '') : false;
 
@@ -326,6 +332,98 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
     return (news || []).some(n => n.isFlash || n.source === 'JORT' || n.source === 'CGA');
   }, [news]);
 
+  const countryListUpdates = React.useMemo(() => {
+    const byKey = new Map<string, (typeof news)[number]>();
+    const sourceRank = (item: (typeof news)[number]) =>
+      item.source === "UE" || item.source === "FATF" || item.source === "GAFI" ? 2 : 1;
+
+    for (const item of news || []) {
+      const change = item.countryListChange;
+      if (!change) continue;
+      const existing = byKey.get(change.key);
+      if (!existing || sourceRank(item) > sourceRank(existing)) byKey.set(change.key, item);
+    }
+
+    return Array.from(byKey.values())
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  }, [news]);
+
+  const getCountryListNotesForCountry = (countryName: string) => {
+    const notes = [
+      ...parseCountryListMatrixNotes(baselineOverrides?.country?.[countryName]?.countryListNotes),
+      ...parseCountryListMatrixNotes(overrides?.country?.[countryName]?.countryListNotes),
+    ];
+    return Array.from(new Map(notes.map(note => [note.key, note])).values());
+  };
+
+  const getCountryListActionForCountry = (
+    item: (typeof news)[number],
+    countryName: string
+  ) => {
+    const change = item.countryListChange!;
+    const isAdded = change.addedCountries?.includes(countryName) || false;
+    const isRemoved = change.removedCountries?.includes(countryName) || false;
+    if (isAdded && isRemoved) return "updated" as const;
+    if (isRemoved) return "removed" as const;
+    if (isAdded) return "added" as const;
+    return change.action;
+  };
+
+  const getCountryListNoteKey = (
+    item: (typeof news)[number],
+    countryName: string
+  ) => {
+    const change = item.countryListChange!;
+    return [change.authority, change.listType, getCountryListActionForCountry(item, countryName), item.date, countryName].join(":");
+  };
+
+  const addCountryListNotesToMatrix = async (item: (typeof news)[number]) => {
+    const change = item.countryListChange;
+    if (!change) return;
+    const countryNames = resolveCountryMatrixNames(change.countries);
+    if (countryNames.length === 0) {
+      toast({ title: "Aucun pays correspondant", description: "Les pays détectés ne correspondent pas aux pays paramétrés dans la matrice.", variant: "destructive" });
+      return;
+    }
+
+    setSavingCountryListKey(change.key);
+    let addedCount = 0;
+    try {
+      for (const countryName of countryNames) {
+        const key = getCountryListNoteKey(item, countryName);
+        const currentNotes = getCountryListNotesForCountry(countryName);
+        if (currentNotes.some(note => note.key === key)) continue;
+
+        const note: CountryListMatrixNote = {
+          authority: change.authority,
+          listType: change.listType,
+          action: getCountryListActionForCountry(item, countryName),
+          countries: [countryName],
+          key,
+          date: item.date,
+          title: item.title,
+          url: item.url,
+        };
+        await updateOverride("country", countryName, {
+          countryListNotes: JSON.stringify([...currentNotes, note]),
+        }, user?.name || user?.email || "Utilisateur", countryName);
+        addedCount += 1;
+      }
+
+      toast({
+        title: addedCount > 0 ? "Mention ajoutée à la matrice" : "Mention déjà présente",
+        description: addedCount > 0
+          ? `Une remarque de veille a été ajoutée pour ${addedCount} pays. Les niveaux de risque restent inchangés.`
+          : "Cette actualité est déjà enregistrée dans les paramètres des pays.",
+      });
+    } catch (error) {
+      console.error("[AppLayout] Erreur lors de l'ajout des remarques pays :", error);
+      toast({ title: "Échec de l'enregistrement", description: "La remarque n'a pas pu être enregistrée dans la matrice.", variant: "destructive" });
+    } finally {
+      setSavingCountryListKey(null);
+    }
+  };
+
   const getInitials = (name: string): string => {
     if (!name) return 'U';
     const parts = name.split(' ').filter(Boolean);
@@ -387,6 +485,96 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
             <span>Attention: Connexion à la base de données impossible. Vos modifications ne seront pas sauvegardées.</span>
           </div>
         )}
+
+          {pathname === "/dashboard" && countryListUpdates.length > 0 && (
+            <div role="alert" aria-live="assertive" className="border-b border-rose-800 bg-rose-700 px-3 py-2 text-white shadow-sm sm:px-6 md:px-8">
+              <div className="flex items-start gap-3">
+                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-100" />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="text-[10px] font-black uppercase tracking-[0.16em] text-rose-100">
+                    Mise à jour des listes de pays à haut risque
+                  </p>
+                  {countryListUpdates.map((item) => {
+                    const change = item.countryListChange!;
+                    const sourceLabel = change.authority === "GAFI"
+                      ? "GAFI / FATF"
+                      : "Union européenne";
+                    const listLabel = change.listType === "black-list"
+                      ? "liste noire"
+                      : change.listType === "grey-list"
+                        ? "surveillance renforcée"
+                        : "pays tiers à haut risque";
+                    const matrixCountryNames = resolveCountryMatrixNames(change.countries);
+                    const allMentionsSaved = matrixCountryNames.length > 0 && matrixCountryNames.every((countryName) =>
+                      getCountryListNotesForCountry(countryName).some((note) => note.key === getCountryListNoteKey(item, countryName))
+                    );
+                    const isSaving = savingCountryListKey === change.key;
+                    const countrySummaryParts: string[] = [];
+                    if (change.removedCountries?.length) {
+                      countrySummaryParts.push("Retirés : " + change.removedCountries.join(", "));
+                    }
+                    if (change.addedCountries?.length) {
+                      countrySummaryParts.push("Ajoutés : " + change.addedCountries.join(", "));
+                    }
+                    if (countrySummaryParts.length === 0 && change.countries.length > 0) {
+                      countrySummaryParts.push("Pays concernés : " + change.countries.join(", "));
+                    }
+                    const countrySummary = countrySummaryParts.join(" · ");
+
+                    return (
+                      <div key={change.key} className="flex flex-col gap-1 border-t border-rose-300/25 pt-2 sm:flex-row sm:items-center sm:gap-3">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold leading-snug">
+                            {sourceLabel} · {listLabel} · {item.title}
+                          </p>
+                          <div className="flex min-w-0 flex-wrap items-center gap-x-2">
+                            {item.description && (
+                              <p className="line-clamp-1 text-[11px] leading-relaxed text-rose-100/90">
+                                {item.description}
+                              </p>
+                            )}
+                            {countrySummary && (
+                              <p className="text-[10px] font-semibold text-rose-50">{countrySummary}</p>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 flex-wrap items-center gap-2">
+                          {item.url && (
+                            <a
+                              href={item.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-[11px] font-bold underline underline-offset-2 hover:text-white"
+                            >
+                              Consulter la source
+                            </a>
+                          )}
+                          {matrixCountryNames.length > 0 && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              disabled={matrixConfigLoading || isSaving || allMentionsSaved}
+                              onClick={() => void addCountryListNotesToMatrix(item)}
+                              className="h-6 px-1.5 text-[10px] font-bold text-rose-50 hover:bg-rose-600 hover:text-white disabled:opacity-70"
+                            >
+                              {matrixConfigLoading
+                                ? "Chargement…"
+                                : isSaving
+                                  ? "Enregistrement…"
+                                  : allMentionsSaved
+                                    ? "Mention ajoutée"
+                                    : "Ajouter à la matrice"}
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
 
         {/* ── Sticky Top Header ────────────────────────────────────────── */}
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b bg-white/70 dark:bg-slate-900/70 backdrop-blur-md px-3 sm:px-6 md:px-8 border-slate-200/60 dark:border-slate-800/60 min-w-0 overflow-hidden">
