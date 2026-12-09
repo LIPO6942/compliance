@@ -1726,7 +1726,7 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
 
     // Priorité Tunisie puis International dans la liste globale ("Tous").
     // Conserver toutes les annonces de listes détectées même si le flux international est plafonné.
-    const displayedListKeys = new Set(intlItems.map(item => item.countryListChange?.key).filter(Boolean));
+    const displayedListKeys = new Set([...tunisiaItems, ...intlItems].map(item => item.countryListChange?.key).filter(Boolean));
     const remainingListUpdates = deduplicatedListUpdates.filter((item) =>
         !displayedListKeys.has(item.countryListChange?.key)
     );
