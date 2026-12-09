@@ -226,6 +226,14 @@ export interface CustomKeyword {
   label: string;
 }
 
+export interface CountryListChange {
+  authority: "GAFI" | "UE";
+  listType: "black-list" | "grey-list" | "eu-high-risk";
+  action: "added" | "removed" | "updated";
+  countries: string[];
+  key: string;
+}
+
 export interface NewsItem {
   id: string;
   title: string;
@@ -242,6 +250,7 @@ export interface NewsItem {
   country?: 'TN' | 'INTL' | string;
   isFlash?: boolean;
   flashType?: 'JORT' | 'CGA' | 'BCT' | 'CTAF' | string;
+  countryListChange?: CountryListChange;
   translatedTitle?: string;
   sector?: 'assurance' | 'banque' | 'autre';
   openAccessUrl?: string;
