@@ -1724,8 +1724,13 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
         .sort(sortChronoWithRecentFlash)
         .slice(0, 15);
 
-    // Priorité Tunisie puis International dans la liste globale ("Tous")
-    const candidates = [...tunisiaItems, ...intlItems];
+    // Priorité Tunisie puis International dans la liste globale ("Tous").
+    // Conserver toutes les annonces de listes détectées même si le flux international est plafonné.
+    const displayedListKeys = new Set(intlItems.map(item => item.countryListChange?.key).filter(Boolean));
+    const remainingListUpdates = deduplicatedListUpdates.filter((item) =>
+        !displayedListKeys.has(item.countryListChange?.key)
+    );
+    const candidates = [...tunisiaItems, ...intlItems, ...remainingListUpdates];
 
     // Traduction automatique vers le français pour les articles en anglais ou en arabe
     const translatedResults = await Promise.allSettled(candidates.map(translateNewsItem));
