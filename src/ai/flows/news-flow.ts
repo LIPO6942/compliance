@@ -1379,16 +1379,17 @@ function detectCountryListChange(item: NewsItem): NonNullable<NewsItem["countryL
         return undefined;
     }
 
-    const hasAdded = /\b(?:add(?:s|ed|ing)?|include[sd]?|place[sd]?|designat(?:e|es|ed)|classif(?:y|ies|ied)|ajout(?:e|er|é|és|ée|ées)|inscri(?:t|ts|te|tes)|class(?:e|é|er|és|ées))\b/i.test(text)
+    const hasAdded = /\b(?:add(?:s|ed|ing)?|include[sd]?|place[sd]?|designat(?:e|es|ed)|classif(?:y|ies|ied)|ajout(?:s|e|er|é|és|ée|ées)?|inscri(?:t|ts|te|tes)|class(?:e|er|é|és|ée|ées)|list(?:s|ed|ing))\b/i.test(text)
         && !/\b(?:not|never|will not|no longer)\s+(?:be\s+)?(?:added|included|placed|listed|classified)\b/i.test(text);
-    const hasRemoved = /\b(?:remov(?:e|es|ed|ing)|delist(?:s|ed|ing)?|drop(?:s|ped|ping)?|withdraw(?:s|n|ing)?|no longer|taken off|retir(?:e|é|és|ée|ées)|déclass(?:e|é|és|ée|ées)|exclu(?:t|e|es|s)|sorti(?:e|es|s)|supprim(?:e|é|és|ée|ées))\b/i.test(text);
-    if (!hasAdded && !hasRemoved) return undefined;
+    const hasRemoved = /\b(?:remov(?:e|es|ed|ing)|delist(?:s|ed|ing)?|drop(?:s|ped|ping)?|withdraw(?:s|n|ing)?|no longer|taken off|retrait(?:s)?|retir(?:e|er|é|és|ée|ées)|déclass(?:e|er|é|és|ée|ées)|exclu(?:t|e|es|s)|sorti(?:e|es|s)|supprim(?:e|er|é|és|ée|ées)|suppression(?:s)?)\b/i.test(text);
+    const hasUpdated = /\b(?:updated?|updates|update|amend(?:ed|s|ing)?|modifi(?:e|ed|er|é|és|ée|ées)|actualis(?:e|ed|er|é|és|ée|ées)|révis(?:e|er|é|és|ée|ées)|mise à jour)\b/i.test(text);
+    if (!hasAdded && !hasRemoved && !hasUpdated) return undefined;
 
     const countries = Array.from(new Set([
         ...extractCountryListNames([item.originalTitle, item.title].filter(Boolean).join(" ")),
         ...extractCountryListNames(item.description || ""),
     ])).sort((a, b) => a.localeCompare(b, "fr"));
-    const action = hasAdded && hasRemoved ? "updated" : hasAdded ? "added" : "removed";
+    const action = (hasAdded && hasRemoved) || hasUpdated ? "updated" : hasAdded ? "added" : "removed";
     const identity = countries.length > 0
         ? countries.join("|")
         : normalizeCountryListText(item.originalTitle || item.title).slice(0, 140) + "|" + item.date;
