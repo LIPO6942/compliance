@@ -1355,11 +1355,11 @@ function detectCountryListChange(item: NewsItem): NonNullable<NewsItem["countryL
         .join(" ");
     const lower = text.toLowerCase();
 
-    const euListPattern = /high[\s-]risk (?:third[\s-]countries?|third[\s-]country(?: jurisdictions?)?)|pays tiers? à haut risque|2016\/1675/i;
+    const euListPattern = /high[\s-]risk (?:list|third[\s-]countries?|third[\s-]country(?: jurisdictions?)?)|pays tiers? à haut risque|(?:liste|list)(?:\s+(?:des?|of))?\s+(?:(?:pays|countries)\s+)?(?:tiers?\s+)?(?:à|a)\s+haut\s+risque|liste noire|black[\s-]?list|2016\/1675/i;
     const fatfListPattern = /call for action|high[\s-]risk jurisdictions?|increased monitoring|grey[\s-]list|gray[\s-]list|black[\s-]?list|liste noire|liste grise/i;
     const isEuSource = item.source === "UE"
         || /finance\.ec\.europa\.eu|eur-lex\.europa\.eu/i.test(item.url || "")
-        || /european commission|commission européenne|union européenne|european union/i.test(lower);
+        || /european commission|commission européenne|union européenne|european union|\b(?:ue|eu)\b/i.test(lower);
     const isFatfSource = item.source === "FATF"
         || item.source === "GAFI"
         || /fatf|gafi|financial action task force/i.test(lower);
@@ -1384,10 +1384,10 @@ function detectCountryListChange(item: NewsItem): NonNullable<NewsItem["countryL
     const hasRemoved = /\b(?:remov(?:e|es|ed|ing)|delist(?:s|ed|ing)?|drop(?:s|ped|ping)?|withdraw(?:s|n|ing)?|no longer|taken off|retir(?:e|é|és|ée|ées)|déclass(?:e|é|és|ée|ées)|exclu(?:t|e|es|s)|sorti(?:e|es|s)|supprim(?:e|é|és|ée|ées))\b/i.test(text);
     if (!hasAdded && !hasRemoved) return undefined;
 
-    const titleCountries = extractCountryListNames([item.originalTitle, item.title].filter(Boolean).join(" "));
-    const countries = titleCountries.length > 0
-        ? titleCountries
-        : extractCountryListNames(item.description || "");
+    const countries = Array.from(new Set([
+        ...extractCountryListNames([item.originalTitle, item.title].filter(Boolean).join(" ")),
+        ...extractCountryListNames(item.description || ""),
+    ])).sort((a, b) => a.localeCompare(b, "fr"));
     const action = hasAdded && hasRemoved ? "updated" : hasAdded ? "added" : "removed";
     const identity = countries.length > 0
         ? countries.join("|")
@@ -1576,15 +1576,44 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
     };
 
     for (const item of listUpdateCandidates) {
-        if (!deduplicatedListUpdates.some((existing) => isDuplicateListAnnouncement(existing, item))) {
+        const duplicateIndex = deduplicatedListUpdates.findIndex((existing) =>
+            isDuplicateListAnnouncement(existing, item)
+        );
+        if (duplicateIndex < 0) {
             deduplicatedListUpdates.push(item);
+            continue;
         }
+
+        const existing = deduplicatedListUpdates[duplicateIndex];
+        const existingChange = existing.countryListChange!;
+        const itemChange = item.countryListChange!;
+        const preferredItem = sourceRank(item) > sourceRank(existing) ? item : existing;
+        const preferredChange = preferredItem.countryListChange!;
+        const countries = Array.from(new Set([...existingChange.countries, ...itemChange.countries]))
+            .sort((a, b) => a.localeCompare(b, "fr"));
+        const action = existingChange.action === itemChange.action
+            ? existingChange.action
+            : "updated";
+        const identity = countries.length > 0
+            ? countries.join("|")
+            : normalizeCountryListText(preferredItem.originalTitle || preferredItem.title).slice(0, 140) + "|" + preferredItem.date;
+        const key = [preferredChange.authority, preferredChange.listType, action, identity].join(":");
+
+        deduplicatedListUpdates[duplicateIndex] = {
+            ...preferredItem,
+            countryListChange: {
+                ...preferredChange,
+                action,
+                countries,
+                key,
+            },
+        };
     }
 
-    const selectedListUpdateItems = new Set(deduplicatedListUpdates);
-    const deduplicatedDisplayableNews = displayableNews.filter((item) =>
-        !item.countryListChange || selectedListUpdateItems.has(item)
-    );
+    const deduplicatedDisplayableNews = [
+        ...displayableNews.filter((item) => !item.countryListChange),
+        ...deduplicatedListUpdates,
+    ];
 
     // Séparer Tunisie et International pour garantir la fraîcheur ET la présence des deux volets
     const sortChronoWithRecentFlash = (a: NewsItem, b: NewsItem) => {
