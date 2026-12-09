@@ -2948,7 +2948,7 @@ export function RiskMatrixTab() {
           <CardHeader className="pb-4 px-6 pt-5 bg-slate-50/50 dark:bg-slate-900/20 border-b flex flex-row justify-between items-center flex-wrap gap-4">
             <div>
               <CardTitle className="text-sm font-black uppercase tracking-wider text-slate-600 dark:text-slate-300">Indice de risque par Pays</CardTitle>
-              <p className="text-[10px] text-slate-400 mt-0.5">Calculé selon la liste GAFI, l&apos;indice de corruption et le terrorisme global</p>
+              <p className="text-[10px] text-slate-400 mt-0.5">Score calculé selon les facteurs pays. Les mentions de veille UE/GAFI sont informatives et ne modifient pas le score.</p>
             </div>
             <div className="flex items-center gap-3">
               <Button
