@@ -1402,8 +1402,8 @@ function extractCountryListActionCountries(text: string): { addedCountries: stri
     };
 }
 
-function detectCountryListChange(item: NewsItem): NonNullable<NewsItem["countryListChange"]> | undefined {
-    const text = [item.originalTitle, item.title, item.description, item.url]
+function detectCountryListChange(item: NewsItem, sourceDetails = ""): NonNullable<NewsItem["countryListChange"]> | undefined {
+    const text = [item.originalTitle, item.title, item.description, item.url, sourceDetails]
         .filter(Boolean)
         .join(" ");
     const lower = text.toLowerCase();
@@ -1484,6 +1484,69 @@ function detectCountryListChange(item: NewsItem): NonNullable<NewsItem["countryL
         removedCountries,
         key,
     };
+}
+
+async function fetchOfficialCountryListAnnouncementText(rawUrl: string): Promise<string> {
+    const officialHosts = [
+        "finance.ec.europa.eu",
+        "ec.europa.eu",
+        "www.ec.europa.eu",
+        "eur-lex.europa.eu",
+        "fatf-gafi.org",
+        "www.fatf-gafi.org",
+    ];
+    const allowedHosts = [...officialHosts, "news.google.com"];
+    let currentUrl: URL;
+
+    try {
+        currentUrl = new URL(rawUrl);
+        if (currentUrl.protocol !== "https:" || !allowedHosts.includes(currentUrl.hostname)) return "";
+    } catch {
+        return "";
+    }
+
+    try {
+        for (let redirectCount = 0; redirectCount <= 4; redirectCount += 1) {
+            const response = await fetch(currentUrl.toString(), {
+                redirect: "manual",
+                headers: { "User-Agent": "Mozilla/5.0 (compatible; ComplianceNewsBot/1.0)" },
+                signal: AbortSignal.timeout(4000),
+            });
+
+            if ([301, 302, 303, 307, 308].includes(response.status)) {
+                const location = response.headers.get("location");
+                if (!location || redirectCount === 4) return "";
+                const nextUrl = new URL(location, currentUrl);
+                if (nextUrl.protocol !== "https:" || !allowedHosts.includes(nextUrl.hostname)) return "";
+                currentUrl = nextUrl;
+                continue;
+            }
+
+            if (!response.ok || !officialHosts.includes(currentUrl.hostname)) return "";
+            const html = await response.text();
+            const withoutScripts = html
+                .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+                .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ");
+            const articleHtml = withoutScripts.match(/<article\b[^>]*>[\s\S]*?<\/article>/i)?.[0]
+                || withoutScripts.match(/<main\b[^>]*>[\s\S]*?<\/main>/i)?.[0]
+                || withoutScripts;
+            const paragraphs = Array.from(articleHtml.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi))
+                .map((match) => decodeHtmlEntities(match[1]))
+                .filter((paragraph) => paragraph.length > 20);
+            const updateParagraphs = paragraphs.filter((paragraph) =>
+                /(?:list|liste|jurisdiction|pays)/i.test(paragraph)
+                && /(?:add|added|adds|include|included|remove|removed|delist|delisted|delists|update|updated|amend|retrait|retire|ajout|ajoute|mise a jour|declass)/i.test(paragraph)
+            );
+
+            return (updateParagraphs.length > 0 ? updateParagraphs : paragraphs)
+                .join(" ")
+                .slice(0, 20000);
+        }
+    } catch {
+        // Le flux garde son extrait RSS si la source officielle est indisponible.
+    }
+
+    return "";
 }
 
 async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
@@ -1567,6 +1630,27 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
 
     const nowMs = Date.now();
     const recentFlashWindowMs = 60 * 24 * 60 * 60 * 1000;
+    const officialCountryListDetails: Record<string, string> = Object.create(null);
+    const countryListSourceCandidates = uniqueNews
+        .filter((item) => {
+            const itemMs = new Date(item.date).getTime();
+            if (Number.isNaN(itemMs) || nowMs - itemMs > recentFlashWindowMs) return false;
+            const text = `${item.originalTitle || ""} ${item.title || ""} ${item.description || ""}`.toLowerCase();
+            const hasListContext = /high[\\s-]?risk|pays tiers|liste noire|liste grise|jurisdictions under increased monitoring|fatf|gafi/.test(text);
+            const hasMovement = /update|updated|amend|add|added|remove|removed|delist|retrait|retire|ajout|mise à jour/.test(text);
+            let host = "";
+            try { host = new URL(item.url || "").hostname; } catch { }
+            const officialListSource = item.source === "UE" || item.source === "GAFI" || item.source === "FATF";
+            return hasListContext && hasMovement && (officialListSource || host === "news.google.com");
+        })
+        .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+        .slice(0, 8);
+
+    await Promise.all(countryListSourceCandidates.map(async (item) => {
+        if (!item.url) return;
+        const sourceDetails = await fetchOfficialCountryListAnnouncementText(item.url);
+        if (sourceDetails) officialCountryListDetails[item.id] = sourceDetails;
+    }));
 
     const scoredNews = uniqueNews.map(item => {
         const itemMs = new Date(item.date).getTime();
@@ -1586,7 +1670,7 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
 
         const isRecent60d = !Number.isNaN(itemMs) && (nowMs - itemMs) <= recentFlashWindowMs;
         const detectedFlash = detectRegulatoryFlash(item.title, item.description || '', item.source);
-        const countryListChange = isRecent60d ? detectCountryListChange(item) : undefined;
+        const countryListChange = isRecent60d ? (item.countryListChange || detectCountryListChange(item, officialCountryListDetails[item.id] || "")) : undefined;
         // Un document ancien (> 60 jours) garde sa vraie date mais n'est jamais promu en Flash récent
         const isFlash = isRecent60d && Boolean(item.isFlash || detectedFlash.isFlash);
         const flashType = isFlash ? (item.flashType || detectedFlash.flashType) : undefined;
