@@ -218,6 +218,13 @@ const ComplianceNewsOutputSchema = z.array(
         country: z.string().optional(),
         isFlash: z.boolean().optional(),
         flashType: z.string().optional(),
+        countryListChange: z.object({
+            authority: z.enum(["GAFI", "UE"]),
+            listType: z.enum(["black-list", "grey-list", "eu-high-risk"]),
+            action: z.enum(["added", "removed", "updated"]),
+            countries: z.array(z.string()),
+            key: z.string(),
+        }).optional(),
         translatedTitle: z.string().optional(),
         sector: z.string().optional(),
         openAccessUrl: z.string().url().optional(),
@@ -570,6 +577,38 @@ const fetchFromFATF = async (): Promise<NewsItem[]> => {
         }).filter((item: NewsItem | null): item is NewsItem => item !== null);
     } catch (error) {
         console.error("[NEWS FLOW] Error fetching FATF fallback:", error);
+        return [];
+    }
+};
+
+// Fetcher ciblé des annonces officielles de la Commission européenne sur les pays tiers à haut risque.
+const fetchFromEUHighRiskList = async (): Promise<NewsItem[]> => {
+    try {
+        const parser = createRssParser();
+        const query = encodeURIComponent('site:finance.ec.europa.eu/news "high-risk third countries" when:90d');
+        const feed = await parser.parseURL(
+            "https://news.google.com/rss/search?q=" + query + "&hl=en&gl=US&ceid=US:en"
+        );
+        if (!feed.items) return [];
+
+        return sortRssItemsByDateDesc(feed.items)
+            .filter((item: any) => item.title && item.link)
+            .slice(0, 10)
+            .map((item: any): NewsItem => {
+                const itemDate = extractItemDate(item);
+                return {
+                    id: item.guid || item.link,
+                    title: item.title,
+                    date: itemDate.toISOString().split("T")[0],
+                    source: "UE",
+                    description: decodeHtmlEntities(item.contentSnippet || item.content || "Mise à jour de la liste européenne des pays tiers à haut risque."),
+                    url: item.link,
+                    imageUrl: undefined,
+                    country: "INTL",
+                };
+            });
+    } catch (error) {
+        console.error("[NEWS FLOW] Error fetching EU high-risk list updates:", error);
         return [];
     }
 };
@@ -1243,6 +1282,118 @@ function detectRegulatoryFlash(title: string, description: string, source: strin
     return { isFlash: false };
 }
 
+function normalizeCountryListText(value: string): string {
+    return value
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[’'`]/g, " ")
+        .replace(/[^a-z0-9]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+}
+
+const COUNTRY_LIST_NAME_ALIASES: Array<{ country: string; aliases: string[] }> = [
+    { country: "Afghanistan", aliases: ["Afghanistan"] },
+    { country: "Algérie", aliases: ["Algeria", "Algérie"] },
+    { country: "Angola", aliases: ["Angola"] },
+    { country: "Bolivie", aliases: ["Bolivia", "Bolivie"] },
+    { country: "Bosnie-Herzégovine", aliases: ["Bosnia and Herzegovina", "Bosnie-Herzégovine"] },
+    { country: "Îles Vierges britanniques", aliases: ["British Virgin Islands", "Virgin Islands (UK)", "Virgin Islands British"] },
+    { country: "Cameroun", aliases: ["Cameroon", "Cameroun"] },
+    { country: "Côte d’Ivoire", aliases: ["Côte d'Ivoire", "Cote d Ivoire", "Ivory Coast"] },
+    { country: "République démocratique du Congo", aliases: ["Democratic Republic of the Congo", "Democratic Republic of Congo", "DR Congo", "DRC", "Congo DR"] },
+    { country: "Corée du Nord", aliases: ["Democratic People's Republic of Korea", "Democratic People’s Republic of Korea", "DPRK", "North Korea", "Corée du Nord"] },
+    { country: "Haïti", aliases: ["Haiti", "Haïti"] },
+    { country: "Iran", aliases: ["Iran"] },
+    { country: "Irak", aliases: ["Iraq", "Irak"] },
+    { country: "Kenya", aliases: ["Kenya"] },
+    { country: "Koweït", aliases: ["Kuwait", "Koweït"] },
+    { country: "Laos", aliases: ["Lao People's Democratic Republic", "Lao People’s Democratic Republic", "Lao PDR", "Laos"] },
+    { country: "Liban", aliases: ["Lebanon", "Liban"] },
+    { country: "Monaco", aliases: ["Monaco"] },
+    { country: "Myanmar", aliases: ["Myanmar", "Burma"] },
+    { country: "Namibie", aliases: ["Namibia", "Namibie"] },
+    { country: "Népal", aliases: ["Nepal", "Népal"] },
+    { country: "Papouasie-Nouvelle-Guinée", aliases: ["Papua New Guinea", "Papouasie Nouvelle Guinée"] },
+    { country: "Soudan du Sud", aliases: ["South Sudan", "Soudan du Sud"] },
+    { country: "Syrie", aliases: ["Syria", "Syrie"] },
+    { country: "Trinité-et-Tobago", aliases: ["Trinidad and Tobago", "Trinité-et-Tobago"] },
+    { country: "Vanuatu", aliases: ["Vanuatu"] },
+    { country: "Venezuela", aliases: ["Venezuela"] },
+    { country: "Vietnam", aliases: ["Vietnam", "Viet Nam"] },
+    { country: "Yémen", aliases: ["Yemen", "Yémen"] },
+    { country: "Afrique du Sud", aliases: ["South Africa", "Afrique du Sud"] },
+    { country: "Burkina Faso", aliases: ["Burkina Faso"] },
+    { country: "Mali", aliases: ["Mali"] },
+    { country: "Mozambique", aliases: ["Mozambique"] },
+    { country: "Nigeria", aliases: ["Nigeria"] },
+    { country: "Tanzanie", aliases: ["Tanzania", "Tanzanie"] },
+];
+
+const NORMALIZED_COUNTRY_ALIASES = COUNTRY_LIST_NAME_ALIASES
+    .flatMap((entry) => entry.aliases.map((alias) => ({
+        country: entry.country,
+        alias: normalizeCountryListText(alias),
+    })))
+    .sort((a, b) => b.alias.length - a.alias.length);
+
+function extractCountryListNames(text: string): string[] {
+    const normalizedText = " " + normalizeCountryListText(text) + " ";
+    const countries = new Set<string>();
+    for (const entry of NORMALIZED_COUNTRY_ALIASES) {
+        if (normalizedText.includes(" " + entry.alias + " ")) {
+            countries.add(entry.country);
+        }
+    }
+    return Array.from(countries).sort((a, b) => a.localeCompare(b, "fr"));
+}
+
+function detectCountryListChange(item: NewsItem): NonNullable<NewsItem["countryListChange"]> | undefined {
+    const text = [item.originalTitle, item.title, item.description, item.url]
+        .filter(Boolean)
+        .join(" ");
+    const lower = text.toLowerCase();
+
+    const euListPattern = /high[\s-]risk (?:third[\s-]countries?|third[\s-]country(?: jurisdictions?)?)|pays tiers? à haut risque|2016\/1675/i;
+    const fatfListPattern = /call for action|high[\s-]risk jurisdictions?|increased monitoring|grey[\s-]list|gray[\s-]list|black[\s-]?list|liste noire|liste grise/i;
+    const isEuSource = item.source === "UE"
+        || /finance\.ec\.europa\.eu|eur-lex\.europa\.eu/i.test(item.url || "")
+        || /european commission|commission européenne|union européenne|european union/i.test(lower);
+    const isFatfSource = item.source === "FATF"
+        || item.source === "GAFI"
+        || /fatf|gafi|financial action task force/i.test(lower);
+
+    let authority: "GAFI" | "UE";
+    let listType: "black-list" | "grey-list" | "eu-high-risk";
+
+    if (euListPattern.test(lower) && isEuSource) {
+        authority = "UE";
+        listType = "eu-high-risk";
+    } else if (fatfListPattern.test(lower) && isFatfSource) {
+        authority = "GAFI";
+        listType = /increased monitoring|grey[\s-]list|gray[\s-]list|liste grise/i.test(lower)
+            ? "grey-list"
+            : "black-list";
+    } else {
+        return undefined;
+    }
+
+    const hasAdded = /\b(?:add(?:s|ed|ing)?|include[sd]?|place[sd]?|designat(?:e|es|ed)|classif(?:y|ies|ied)|ajout(?:e|er|é|és|ée|ées)|inscri(?:t|ts|te|tes)|class(?:e|é|er|és|ées))\b/i.test(text)
+        && !/\b(?:not|never|will not|no longer)\s+(?:be\s+)?(?:added|included|placed|listed|classified)\b/i.test(text);
+    const hasRemoved = /\b(?:remov(?:e|es|ed|ing)|delist(?:s|ed|ing)?|drop(?:s|ped|ping)?|withdraw(?:s|n|ing)?|no longer|taken off|retir(?:e|é|és|ée|ées)|déclass(?:e|é|és|ée|ées)|exclu(?:t|e|es|s)|sorti(?:e|es|s)|supprim(?:e|é|és|ée|ées))\b/i.test(text);
+    if (!hasAdded && !hasRemoved) return undefined;
+
+    const countries = extractCountryListNames(text);
+    const action = hasAdded && hasRemoved ? "updated" : hasAdded ? "added" : "removed";
+    const identity = countries.length > 0
+        ? countries.join("|")
+        : normalizeCountryListText(item.originalTitle || item.title).slice(0, 140) + "|" + item.date;
+    const key = [authority, listType, action, identity].join(":");
+
+    return { authority, listType, action, countries, key };
+}
+
 async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
     items: ComplianceNewsOutput;
     diagnostics: NewsFeedDiagnostics;
@@ -1259,6 +1410,7 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
         { name: 'Presse Arabe TN', fn: fetchFromArabicNews },
         { name: 'ComplyAdvantage', fn: fetchFromComplyAdvantage },
         { name: 'GAFI / FATF', fn: fetchFromFATF },
+        { name: 'UE - Pays tiers à haut risque', fn: fetchFromEUHighRiskList },
         { name: 'AML Intelligence', fn: fetchFromAMLIntelligence },
         { name: 'KPMG', fn: fetchFromKPMG },
         { name: 'NewsAPI', fn: fetchFromNewsAPI },
@@ -1342,16 +1494,17 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
 
         const isRecent60d = !Number.isNaN(itemMs) && (nowMs - itemMs) <= recentFlashWindowMs;
         const detectedFlash = detectRegulatoryFlash(item.title, item.description || '', item.source);
+        const countryListChange = isRecent60d ? detectCountryListChange(item) : undefined;
         // Un document ancien (> 60 jours) garde sa vraie date mais n'est jamais promu en Flash récent
-        const isFlash = isRecent60d && Boolean(item.isFlash || detectedFlash.isFlash);
-        const flashType = isFlash ? (item.flashType || detectedFlash.flashType) : undefined;
+        const isFlash = isRecent60d && Boolean(item.isFlash || detectedFlash.isFlash || countryListChange);
+        const flashType = countryListChange?.authority || (isFlash ? (item.flashType || detectedFlash.flashType) : undefined);
 
-        if (isFlash) {
+        if (isFlash && !countryListChange) {
             isTunisiaRelated = true;
             score += (24 * 60 * 60 * 1000 * 90);
         }
 
-        const country = isTunisiaRelated ? 'TN' : (item.country || 'INTL');
+        const country = countryListChange ? 'INTL' : (isTunisiaRelated ? 'TN' : (item.country || 'INTL'));
         return enrichWithOpenAccessSource(
             {
                 ...item,
@@ -1360,6 +1513,7 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
                 country,
                 isFlash,
                 flashType,
+                countryListChange,
             },
             allFreeOfficialDocs
         );
@@ -1380,6 +1534,28 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
         return true;
     });
 
+    // Une annonce de changement de liste peut remonter par plusieurs médias. Garder une seule entrée
+    // par autorité, liste, sens du changement et pays concernés, en privilégiant la source officielle.
+    const countryListUpdatesByKey = new Map<string, NewsItem>();
+    const sourceRank = (item: NewsItem) =>
+        item.source === 'UE' || item.source === 'FATF' || item.source === 'GAFI'
+            || /finance\.ec\.europa\.eu|eur-lex\.europa\.eu|fatf-gafi\.org/i.test(item.url || '')
+            ? 2
+            : 1;
+
+    for (const item of displayableNews) {
+        const change = item.countryListChange;
+        if (!change) continue;
+        const existing = countryListUpdatesByKey.get(change.key);
+        if (!existing || sourceRank(item) > sourceRank(existing)) {
+            countryListUpdatesByKey.set(change.key, item);
+        }
+    }
+
+    const deduplicatedDisplayableNews = displayableNews.filter((item) =>
+        !item.countryListChange || countryListUpdatesByKey.get(item.countryListChange.key) === item
+    );
+
     // Séparer Tunisie et International pour garantir la fraîcheur ET la présence des deux volets
     const sortChronoWithRecentFlash = (a: NewsItem, b: NewsItem) => {
         const dateA = new Date(a.date).getTime() || 0;
@@ -1392,12 +1568,12 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
         return dateB - dateA;
     };
 
-    const tunisiaItems = displayableNews
+    const tunisiaItems = deduplicatedDisplayableNews
         .filter(item => item.isHighPriority || item.country === 'TN')
         .sort(sortChronoWithRecentFlash)
         .slice(0, 25);
 
-    const intlItems = displayableNews
+    const intlItems = deduplicatedDisplayableNews
         .filter(item => !item.isHighPriority && item.country !== 'TN')
         .sort(sortChronoWithRecentFlash)
         .slice(0, 15);
