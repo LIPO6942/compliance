@@ -1495,7 +1495,7 @@ async function fetchOfficialCountryListAnnouncementText(rawUrl: string): Promise
         "fatf-gafi.org",
         "www.fatf-gafi.org",
     ];
-    const allowedHosts = [...officialHosts, "news.google.com"];
+    const allowedHosts = [...officialHosts, "news.google.com", "www.google.com"];
     let currentUrl: URL;
 
     try {
@@ -1636,7 +1636,7 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
             const itemMs = new Date(item.date).getTime();
             if (Number.isNaN(itemMs) || nowMs - itemMs > recentFlashWindowMs) return false;
             const text = `${item.originalTitle || ""} ${item.title || ""} ${item.description || ""}`.toLowerCase();
-            const hasListContext = /high[\\s-]?risk|pays tiers|liste noire|liste grise|jurisdictions under increased monitoring|fatf|gafi/.test(text);
+            const hasListContext = /high[\s-]?risk|pays tiers|liste noire|liste grise|jurisdictions under increased monitoring|fatf|gafi/.test(text);
             const hasMovement = /update|updated|amend|add|added|remove|removed|delist|retrait|retire|ajout|mise à jour/.test(text);
             let host = "";
             try { host = new URL(item.url || "").hostname; } catch { }
