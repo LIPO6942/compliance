@@ -1583,7 +1583,7 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
             {
                 ...item,
                 score,
-                isHighPriority: isTunisiaRelated,
+                isHighPriority: countryListChange ? false : isTunisiaRelated,
                 country,
                 isFlash,
                 flashType,
