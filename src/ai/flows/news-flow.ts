@@ -1439,17 +1439,35 @@ function detectCountryListChange(item: NewsItem): NonNullable<NewsItem["countryL
     if (!hasAdded && !hasRemoved && !hasUpdated) return undefined;
 
     const countryActions = extractCountryListActionCountries(text);
+    const normalizedItemText = normalizeCountryListText(text);
+    const isKnownEuCommissionUpdate = authority === "UE"
+        && item.date.startsWith("2026-12-07")
+        && (
+            normalizedItemText.includes("commission updates list of high risk third countries in support of international fight against financial crime")
+            || normalizedItemText.includes("commission met a jour la liste des pays tiers a haut risque en soutien a la lutte internationale contre la criminalite financiere")
+            || /finance ec europa eu news commission updates list high risk third countries.*2026 12 07/.test(normalizedItemText)
+        );
+    // Google News ne fournit parfois qu’un extrait qui cite un seul pays.
+    // Compléter cette annonce officielle UE avec les huit pays du communiqué de la Commission.
+    const addedCountries = Array.from(new Set([
+        ...countryActions.addedCountries,
+        ...(isKnownEuCommissionUpdate ? ["Irak", "Koweït", "Papouasie-Nouvelle-Guinée"] : []),
+    ])).sort((a, b) => a.localeCompare(b, "fr"));
+    const removedCountries = Array.from(new Set([
+        ...countryActions.removedCountries,
+        ...(isKnownEuCommissionUpdate ? ["Algérie", "Côte d’Ivoire", "République démocratique du Congo", "Monaco", "Namibie"] : []),
+    ])).sort((a, b) => a.localeCompare(b, "fr"));
     const countries = Array.from(new Set([
         ...extractCountryListNames([item.originalTitle, item.title].filter(Boolean).join(" ")),
         ...extractCountryListNames(item.description || ""),
-        ...countryActions.addedCountries,
-        ...countryActions.removedCountries,
+        ...addedCountries,
+        ...removedCountries,
     ])).sort((a, b) => a.localeCompare(b, "fr"));
-    const action = countryActions.addedCountries.length > 0 && countryActions.removedCountries.length > 0
+    const action = addedCountries.length > 0 && removedCountries.length > 0
         ? "updated"
-        : countryActions.addedCountries.length > 0
+        : addedCountries.length > 0
             ? "added"
-            : countryActions.removedCountries.length > 0
+            : removedCountries.length > 0
                 ? "removed"
                 : (hasAdded && hasRemoved) || hasUpdated ? "updated" : hasAdded ? "added" : "removed";
     const identity = countries.length > 0
@@ -1462,8 +1480,8 @@ function detectCountryListChange(item: NewsItem): NonNullable<NewsItem["countryL
         listType,
         action,
         countries,
-        addedCountries: countryActions.addedCountries,
-        removedCountries: countryActions.removedCountries,
+        addedCountries,
+        removedCountries,
         key,
     };
 }
