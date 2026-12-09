@@ -333,19 +333,24 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
   }, [news]);
 
   const countryListUpdates = React.useMemo(() => {
-    const byKey = new Map<string, (typeof news)[number]>();
+    const updates: (typeof news)[number][] = [];
     const sourceRank = (item: (typeof news)[number]) =>
       item.source === "UE" || item.source === "FATF" || item.source === "GAFI" ? 2 : 1;
 
     for (const item of news || []) {
       const change = item.countryListChange;
       if (!change) continue;
-      const existing = byKey.get(change.key);
-      if (!existing || sourceRank(item) > sourceRank(existing)) byKey.set(change.key, item);
+      const existingIndex = updates.findIndex(
+        existing => existing.countryListChange?.key === change.key
+      );
+      if (existingIndex < 0) {
+        updates.push(item);
+      } else if (sourceRank(item) > sourceRank(updates[existingIndex])) {
+        updates[existingIndex] = item;
+      }
     }
 
-    return Array.from(byKey.values())
-      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    return updates.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
   }, [news]);
 
   const getCountryListNotesForCountry = (countryName: string) => {
@@ -353,7 +358,11 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
       ...parseCountryListMatrixNotes(baselineOverrides?.country?.[countryName]?.countryListNotes),
       ...parseCountryListMatrixNotes(overrides?.country?.[countryName]?.countryListNotes),
     ];
-    return Array.from(new Map(notes.map(note => [note.key, note])).values());
+    const uniqueNotes: CountryListMatrixNote[] = [];
+    for (const note of notes) {
+      if (!uniqueNotes.some(existing => existing.key === note.key)) uniqueNotes.push(note);
+    }
+    return uniqueNotes;
   };
 
   const getCountryListActionForCountry = (
