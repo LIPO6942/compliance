@@ -358,12 +358,25 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
     return Array.from(new Map(notes.map(note => [note.key, note])).values());
   };
 
+  const getCountryListActionForCountry = (
+    item: (typeof news)[number],
+    countryName: string
+  ) => {
+    const change = item.countryListChange!;
+    const isAdded = change.addedCountries?.includes(countryName) || false;
+    const isRemoved = change.removedCountries?.includes(countryName) || false;
+    if (isAdded && isRemoved) return "updated" as const;
+    if (isRemoved) return "removed" as const;
+    if (isAdded) return "added" as const;
+    return change.action;
+  };
+
   const getCountryListNoteKey = (
     item: (typeof news)[number],
     countryName: string
   ) => {
     const change = item.countryListChange!;
-    return [change.authority, change.listType, change.action, item.date, countryName].join(":");
+    return [change.authority, change.listType, getCountryListActionForCountry(item, countryName), item.date, countryName].join(":");
   };
 
   const addCountryListNotesToMatrix = async (item: (typeof news)[number]) => {
@@ -386,7 +399,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
         const note: CountryListMatrixNote = {
           authority: change.authority,
           listType: change.listType,
-          action: change.action,
+          action: getCountryListActionForCountry(item, countryName),
           countries: [countryName],
           key,
           date: item.date,
@@ -510,11 +523,20 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                               {item.description}
                             </p>
                           )}
-                          {change.countries.length > 0 && (
+                          {((change.removedCountries?.length || 0) > 0 || (change.addedCountries?.length || 0) > 0) ? (
+                            <div className="mt-1 space-y-0.5 text-[10px] font-semibold text-rose-50">
+                              {change.removedCountries && change.removedCountries.length > 0 && (
+                                <p>Pays retirés : {change.removedCountries.join(", ")}</p>
+                              )}
+                              {change.addedCountries && change.addedCountries.length > 0 && (
+                                <p>Pays ajoutés : {change.addedCountries.join(", ")}</p>
+                              )}
+                            </div>
+                          ) : change.countries.length > 0 ? (
                             <p className="mt-1 text-[10px] font-semibold text-rose-50">
                               Pays concernés : {change.countries.join(", ")}
                             </p>
-                          )}
+                          ) : null}
                         </div>
                         <div className="flex shrink-0 flex-wrap items-center gap-2">
                           {item.url && (
@@ -537,7 +559,13 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                               className="h-7 border border-white/40 bg-white/95 px-2.5 text-[10px] font-bold text-rose-800 hover:bg-rose-50"
                             >
                               <Plus className="mr-1 h-3 w-3" />
-                              {matrixConfigLoading ? "Chargement des paramètres…" : isSaving ? "Enregistrement…" : allMentionsSaved ? "Mentions ajoutées" : "Ajouter à la matrice"}
+                              {matrixConfigLoading
+                                ? "Chargement des paramètres…"
+                                : isSaving
+                                  ? "Enregistrement…"
+                                  : allMentionsSaved
+                                    ? matrixCountryNames.length === 1 ? "Mention ajoutée" : "Mentions ajoutées"
+                                    : "Ajouter à la matrice"}
                             </Button>
                           )}
                         </div>
