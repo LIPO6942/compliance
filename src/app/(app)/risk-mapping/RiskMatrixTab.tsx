@@ -45,6 +45,7 @@ const RISK_LEVELS = [
 
 // ── 1. Pays ──
 import { COUNTRIES_DATA, computeCountryRisk, type CountryData } from '@/data/countriesData';
+import { formatCountryListMatrixNote, parseCountryListMatrixNotes } from '@/lib/country-list-notes';
 export { COUNTRIES_DATA, computeCountryRisk, type CountryData };
 
 // ── 2. Gouvernorats ──
@@ -1408,6 +1409,7 @@ export function RiskMatrixTab() {
         { header: "Paradis Fiscal", key: "oecd", width: 15 },
         { header: "Terrorisme (GTI > 6)", key: "terrorism", width: 20 },
         { header: "Autre facteur dominant (Remarque)", key: "other", width: 45 },
+        { header: "Veille UE / GAFI", key: "listUpdates", width: 55 },
         { header: "Risque", key: "risk", width: 12 }
       ];
       resolvedCountries.forEach((c) => {
@@ -1420,6 +1422,7 @@ export function RiskMatrixTab() {
           oecd: c.oecd ? "Oui" : "—",
           terrorism: c.terrorism ? "Oui" : "—",
           other: c.otherDominant ? "Oui" + (c.other ? " - " + c.other : "") : "—",
+          listUpdates: parseCountryListMatrixNotes((c as any).countryListNotes).map(formatCountryListMatrixNote).join("; ") || "—",
           risk: c.risk
         });
       });
@@ -2010,6 +2013,7 @@ export function RiskMatrixTab() {
         <th style="text-align: center; width: 75px;">Paradis Fiscal</th>
         <th style="text-align: center; width: 80px;">Terrorisme (GTI &gt; 6)</th>
         <th>Autre facteur dominant (Remarque)</th>
+        <th>Veille UE / GAFI</th>
         <th style="text-align: center; width: 60px;">Risque</th>
       </tr>
     </thead>
@@ -2024,6 +2028,7 @@ export function RiskMatrixTab() {
           <td style="text-align: center;">${renderCell(c.oecd)}</td>
           <td style="text-align: center;">${renderCell(c.terrorism)}</td>
           <td style="font-size: 8px;">${c.otherDominant ? (c.other ? `Oui - ${c.other}` : 'Oui') : '<span style="color: #94a3b8;">—</span>'}</td>
+          <td style="font-size: 8px;">${parseCountryListMatrixNotes((c as any).countryListNotes).map(formatCountryListMatrixNote).join("<br>") || '<span style="color: #94a3b8;">—</span>'}</td>
           <td style="text-align: center;">${renderRisk(c.risk)}</td>
         </tr>
       `).join('')}
@@ -2972,6 +2977,7 @@ export function RiskMatrixTab() {
                   <TableHead className="font-bold text-center w-[130px]">Paradis fiscal</TableHead>
                   <TableHead className="font-bold text-center w-[130px]">Terrorisme GTI</TableHead>
                   <TableHead className="font-bold text-center w-[200px]">Autre facteur dominant</TableHead>
+                  <TableHead className="font-bold w-[280px]">Veille UE/GAFI</TableHead>
                   <TableHead className="font-bold text-center w-[100px]">Risque</TableHead>
                 </TableRow>
               </TableHeader>
@@ -3062,12 +3068,31 @@ export function RiskMatrixTab() {
                         )}
                       </div>
                     </TableCell>
+                    <TableCell className="min-w-[240px] max-w-[360px]">
+                      <div className="space-y-1">
+                        {parseCountryListMatrixNotes((c as any).countryListNotes).slice(-2).reverse().map(note => (
+                          <div key={note.key} className="rounded-md border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 px-2 py-1 text-left">
+                            {note.url ? (
+                              <a href={note.url} target="_blank" rel="noreferrer" className="text-[10px] font-bold text-blue-700 dark:text-blue-300 hover:underline">
+                                {formatCountryListMatrixNote(note)}
+                              </a>
+                            ) : (
+                              <p className="text-[10px] font-bold text-slate-700 dark:text-slate-300">{formatCountryListMatrixNote(note)}</p>
+                            )}
+                            <p className="truncate text-[9px] text-slate-500" title={note.title}>{note.title}</p>
+                          </div>
+                        ))}
+                        {parseCountryListMatrixNotes((c as any).countryListNotes).length === 0 && (
+                          <span className="text-[10px] text-slate-300 dark:text-slate-600">—</span>
+                        )}
+                      </div>
+                    </TableCell>
                     <TableCell className="text-center">{renderBadge(c.risk)}</TableCell>
                   </TableRow>
                 ))}
                 {filteredCountries.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={9} className="text-center py-10 text-slate-400 italic font-semibold">Aucun pays trouvé</TableCell>
+                    <TableCell colSpan={10} className="text-center py-10 text-slate-400 italic font-semibold">Aucun pays trouvé</TableCell>
                   </TableRow>
                 )}
               </TableBody>
