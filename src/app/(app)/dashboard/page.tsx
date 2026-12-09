@@ -334,7 +334,7 @@ export default function DashboardPage() {
     && activeFlashCountryNames.length > 0
     && activeFlashCountryNames.every(countryName =>
       getCountryListNotesForCountry(countryName).some(note =>
-        note.key === getCountryListNoteKey(activeFlash, countryName)
+        note.key === getCountryListNoteKey(activeFlash!, countryName)
       )
     )
   );
@@ -1918,11 +1918,18 @@ export default function DashboardPage() {
                   )}
                   {activeFlash.countryListChange && (
                     <p className="text-[10px] font-semibold text-rose-100/90">
-                      {activeFlash.countryListChange.removedCountries?.length
-                        ? `Pays retirés : ${activeFlash.countryListChange.removedCountries.join(", ")}`
-                        : activeFlash.countryListChange.addedCountries?.length
-                          ? `Pays ajoutés : ${activeFlash.countryListChange.addedCountries.join(", ")}`
-                          : `Pays concernés : ${activeFlash.countryListChange.countries.join(", ")}`}
+                      {activeFlash.countryListChange.removedCountries?.length ? (
+                        <span>Pays retirés : {activeFlash.countryListChange.removedCountries.join(", ")}</span>
+                      ) : null}
+                      {activeFlash.countryListChange.removedCountries?.length && activeFlash.countryListChange.addedCountries?.length
+                        ? <span> · </span>
+                        : null}
+                      {activeFlash.countryListChange.addedCountries?.length ? (
+                        <span>Pays ajoutés : {activeFlash.countryListChange.addedCountries.join(", ")}</span>
+                      ) : null}
+                      {!activeFlash.countryListChange.removedCountries?.length && !activeFlash.countryListChange.addedCountries?.length
+                        ? <span>Pays concernés : {activeFlash.countryListChange.countries.join(", ")}</span>
+                        : null}
                     </p>
                   )}
                 </div>
@@ -1930,7 +1937,7 @@ export default function DashboardPage() {
 
               <div className="flex items-center gap-2 flex-wrap flex-shrink-0 self-end lg:self-center">
                 {/* Boutons révélés uniquement au survol de la souris sur le bandeau */}
-                <div className="flex items-center gap-1.5 flex-wrap opacity-0 pointer-events-none group-hover/flash:opacity-100 group-hover/flash:pointer-events-auto transition-all duration-200">
+                <div className="flex items-center gap-1.5 flex-wrap opacity-0 pointer-events-none group-hover/flash:opacity-100 group-hover/flash:pointer-events-auto group-focus-within/flash:opacity-100 group-focus-within/flash:pointer-events-auto transition-all duration-200">
                   {(activeFlash.openAccessUrl || activeFlash.url) && (
                     <Button
                       variant="ghost"
