@@ -16,32 +16,33 @@ const normalizeCountryName = (value: string) => value
   .replace(/\s+/g, " ")
   .trim();
 
-const countryNamesByNormalizedName = new Map<string, string>(
-  COUNTRIES_DATA.map((country) => [normalizeCountryName(country.name), country.name] as const)
-);
-
-const countryNameAliases = new Map<string, string>([
-  ["algeria", "Algérie"],
-  ["ivory coast", "Côte d’Ivoire"],
-  ["cote d ivoire", "Côte d’Ivoire"],
-  ["democratic republic of the congo", "République démocratique du Congo"],
-  ["democratic republic of congo", "République démocratique du Congo"],
-  ["dr congo", "République démocratique du Congo"],
-  ["drc", "République démocratique du Congo"],
-  ["namibia", "Namibie"],
-]);
+const countryNameAliases: Record<string, string> = {
+  "algeria": "Algérie",
+  "ivory coast": "Côte d’Ivoire",
+  "cote d ivoire": "Côte d’Ivoire",
+  "democratic republic of the congo": "République démocratique du Congo",
+  "democratic republic of congo": "République démocratique du Congo",
+  "dr congo": "République démocratique du Congo",
+  "drc": "République démocratique du Congo",
+  "namibia": "Namibie",
+};
 
 export function resolveCountryMatrixNames(names: string[]): string[] {
-  const resolved = new Set<string>();
+  const resolved: string[] = [];
   for (const name of names) {
     const normalized = normalizeCountryName(name);
-    const matched = countryNamesByNormalizedName.get(normalized)
-      || countryNameAliases.get(normalized);
-    if (matched && countryNamesByNormalizedName.has(normalizeCountryName(matched))) {
-      resolved.add(countryNamesByNormalizedName.get(normalizeCountryName(matched))!);
+    const countryByName = COUNTRIES_DATA.find(
+      (country) => normalizeCountryName(country.name) === normalized
+    );
+    const matched = countryByName?.name || countryNameAliases[normalized];
+    if (matched) {
+      const canonicalCountry = COUNTRIES_DATA.find(
+        (country) => normalizeCountryName(country.name) === normalizeCountryName(matched)
+      )?.name;
+      if (canonicalCountry && !resolved.includes(canonicalCountry)) resolved.push(canonicalCountry);
     }
   }
-  return Array.from(resolved);
+  return resolved;
 }
 
 export function parseCountryListMatrixNotes(value: unknown): CountryListMatrixNote[] {
