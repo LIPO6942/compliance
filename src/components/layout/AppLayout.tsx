@@ -326,6 +326,23 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
     return (news || []).some(n => n.isFlash || n.source === 'JORT' || n.source === 'CGA');
   }, [news]);
 
+  const countryListUpdates = React.useMemo(() => {
+    const byKey = new Map<string, (typeof news)[number]>();
+    const sourceRank = (item: (typeof news)[number]) =>
+      item.source === "UE" || item.source === "FATF" || item.source === "GAFI" ? 2 : 1;
+
+    for (const item of news || []) {
+      const change = item.countryListChange;
+      if (!change) continue;
+      const existing = byKey.get(change.key);
+      if (!existing || sourceRank(item) > sourceRank(existing)) byKey.set(change.key, item);
+    }
+
+    return Array.from(byKey.values())
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+      .slice(0, 2);
+  }, [news]);
+
   const getInitials = (name: string): string => {
     if (!name) return 'U';
     const parts = name.split(' ').filter(Boolean);
@@ -388,8 +405,55 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
           </div>
         )}
 
-        {/* ── Sticky Top Header ────────────────────────────────────────── */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b bg-white/70 dark:bg-slate-900/70 backdrop-blur-md px-3 sm:px-6 md:px-8 border-slate-200/60 dark:border-slate-800/60 min-w-0 overflow-hidden">
+        <div className="sticky top-0 z-30">
+          {countryListUpdates.length > 0 && (
+            <div role="alert" aria-live="assertive" className="border-b border-rose-800 bg-rose-700 px-3 py-2 text-white shadow-sm sm:px-6 md:px-8">
+              <div className="flex items-start gap-3">
+                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-100" />
+                <div className="min-w-0 flex-1 space-y-2">
+                  <p className="text-[10px] font-black uppercase tracking-[0.16em] text-rose-100">
+                    Mise à jour des listes de pays à haut risque
+                  </p>
+                  {countryListUpdates.map((item) => {
+                    const change = item.countryListChange!;
+                    const sourceLabel = change.authority === "GAFI"
+                      ? "GAFI / FATF"
+                      : "Union européenne";
+                    const listLabel = change.listType === "black-list"
+                      ? "liste noire"
+                      : change.listType === "grey-list"
+                        ? "surveillance renforcée"
+                        : "pays tiers à haut risque";
+                    return (
+                      <div key={change.key} className="flex flex-col gap-1 border-t border-rose-300/25 pt-2 sm:flex-row sm:items-start sm:gap-3">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold leading-snug">
+                            {sourceLabel} · {listLabel} · {item.title}
+                          </p>
+                          {item.description && (
+                            <p className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-rose-100/90">
+                              {item.description}
+                            </p>
+                          )}
+                        </div>
+                        {item.url && (
+                          <a
+                            href={item.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="shrink-0 text-[11px] font-bold underline underline-offset-2 hover:text-white"
+                          >
+                            Consulter la source
+                          </a>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+          <header className="flex h-14 items-center justify-between border-b bg-white/70 dark:bg-slate-900/70 backdrop-blur-md px-3 sm:px-6 md:px-8 border-slate-200/60 dark:border-slate-800/60 min-w-0 overflow-hidden">
           <div className="flex items-center gap-4">
             <SidebarTrigger
               className="hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-all"
@@ -440,7 +504,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
               </Button>
             </Link>
           </div>
-        </header>
+          </header>
+        </div>
 
         {/* ── Page Children Content ──────────────────────────────────── */}
         <main className="flex-1 overflow-y-auto overflow-x-hidden p-3 sm:p-6 md:p-8 min-w-0">
