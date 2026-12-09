@@ -46,6 +46,7 @@ import {
   Activity,
   GraduationCap,
   ArrowLeftRight,
+  Plus,
 } from "lucide-react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import {
@@ -71,6 +72,9 @@ import { DeviceApprovalModal } from "@/components/auth/DeviceApprovalModal";
 import { DeviceApprovalHeaderTrigger } from "@/components/auth/DeviceApprovalHeaderTrigger";
 import { GlobalCommandSearch, GlobalSearchTrigger } from "@/components/layout/GlobalCommandSearch";
 import { useNews } from "@/contexts/NewsContext";
+import { useMatrixConfig } from "@/contexts/MatrixConfigContext";
+import { useToast } from "@/hooks/use-toast";
+import { parseCountryListMatrixNotes, resolveCountryMatrixNames, type CountryListMatrixNote } from "@/lib/country-list-notes";
 
 interface NavItem {
   href: string;
@@ -252,6 +256,9 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
   const { teamMembers } = useTeam();
   const { isAdmin } = useActivityLog();
   const { identifiedRegulations } = useIdentifiedRegulations();
+  const { updateOverride, overrides, baselineOverrides } = useMatrixConfig();
+  const { toast } = useToast();
+  const [savingCountryListKey, setSavingCountryListKey] = React.useState<string | null>(null);
 
   const userIsAdmin = user ? isAdmin(user.authEmail || user.email || '') : false;
 
@@ -343,6 +350,69 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
       .slice(0, 2);
   }, [news]);
 
+  const getCountryListNotesForCountry = (countryName: string) => {
+    const notes = [
+      ...parseCountryListMatrixNotes(baselineOverrides?.country?.[countryName]?.countryListNotes),
+      ...parseCountryListMatrixNotes(overrides?.country?.[countryName]?.countryListNotes),
+    ];
+    return Array.from(new Map(notes.map(note => [note.key, note])).values());
+  };
+
+  const getCountryListNoteKey = (
+    item: (typeof news)[number],
+    countryName: string
+  ) => {
+    const change = item.countryListChange!;
+    return [change.authority, change.listType, change.action, item.date, countryName].join(":");
+  };
+
+  const addCountryListNotesToMatrix = async (item: (typeof news)[number]) => {
+    const change = item.countryListChange;
+    if (!change) return;
+    const countryNames = resolveCountryMatrixNames(change.countries);
+    if (countryNames.length === 0) {
+      toast({ title: "Aucun pays correspondant", description: "Les pays détectés ne correspondent pas aux pays paramétrés dans la matrice.", variant: "destructive" });
+      return;
+    }
+
+    setSavingCountryListKey(change.key);
+    let addedCount = 0;
+    try {
+      for (const countryName of countryNames) {
+        const key = getCountryListNoteKey(item, countryName);
+        const currentNotes = getCountryListNotesForCountry(countryName);
+        if (currentNotes.some(note => note.key === key)) continue;
+
+        const note: CountryListMatrixNote = {
+          authority: change.authority,
+          listType: change.listType,
+          action: change.action,
+          countries: [countryName],
+          key,
+          date: item.date,
+          title: item.title,
+          url: item.url,
+        };
+        await updateOverride("country", countryName, {
+          countryListNotes: JSON.stringify([...currentNotes, note]),
+        }, user?.name || user?.email || "Utilisateur", countryName);
+        addedCount += 1;
+      }
+
+      toast({
+        title: addedCount > 0 ? "Mention ajoutée à la matrice" : "Mention déjà présente",
+        description: addedCount > 0
+          ? `Une remarque de veille a été ajoutée pour ${addedCount} pays. Les niveaux de risque restent inchangés.`
+          : "Cette actualité est déjà enregistrée dans les paramètres des pays.",
+      });
+    } catch (error) {
+      console.error("[AppLayout] Erreur lors de l'ajout des remarques pays :", error);
+      toast({ title: "Échec de l'enregistrement", description: "La remarque n'a pas pu être enregistrée dans la matrice.", variant: "destructive" });
+    } finally {
+      setSavingCountryListKey(null);
+    }
+  };
+
   const getInitials = (name: string): string => {
     if (!name) return 'U';
     const parts = name.split(' ').filter(Boolean);
@@ -424,6 +494,11 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                       : change.listType === "grey-list"
                         ? "surveillance renforcée"
                         : "pays tiers à haut risque";
+                    const matrixCountryNames = resolveCountryMatrixNames(change.countries);
+                    const allMentionsSaved = matrixCountryNames.length > 0 && matrixCountryNames.every((countryName) =>
+                      getCountryListNotesForCountry(countryName).some((note) => note.key === getCountryListNoteKey(item, countryName))
+                    );
+                    const isSaving = savingCountryListKey === change.key;
                     return (
                       <div key={change.key} className="flex flex-col gap-1 border-t border-rose-300/25 pt-2 sm:flex-row sm:items-start sm:gap-3">
                         <div className="min-w-0 flex-1">
@@ -435,17 +510,37 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                               {item.description}
                             </p>
                           )}
+                          {change.countries.length > 0 && (
+                            <p className="mt-1 text-[10px] font-semibold text-rose-50">
+                              Pays concernés : {change.countries.join(", ")}
+                            </p>
+                          )}
                         </div>
-                        {item.url && (
-                          <a
-                            href={item.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="shrink-0 text-[11px] font-bold underline underline-offset-2 hover:text-white"
-                          >
-                            Consulter la source
-                          </a>
-                        )}
+                        <div className="flex shrink-0 flex-wrap items-center gap-2">
+                          {item.url && (
+                            <a
+                              href={item.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-[11px] font-bold underline underline-offset-2 hover:text-white"
+                            >
+                              Consulter la source
+                            </a>
+                          )}
+                          {matrixCountryNames.length > 0 && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              disabled={isSaving || allMentionsSaved}
+                              onClick={() => void addCountryListNotesToMatrix(item)}
+                              className="h-7 border border-white/40 bg-white/95 px-2.5 text-[10px] font-bold text-rose-800 hover:bg-rose-50"
+                            >
+                              <Plus className="mr-1 h-3 w-3" />
+                              {isSaving ? "Enregistrement…" : allMentionsSaved ? "Mentions ajoutées" : "Ajouter à la matrice"}
+                            </Button>
+                          )}
+                        </div>
                       </div>
                     );
                   })}
