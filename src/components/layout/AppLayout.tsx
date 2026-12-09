@@ -346,8 +346,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
     }
 
     return Array.from(byKey.values())
-      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
-      .slice(0, 2);
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
   }, [news]);
 
   const getCountryListNotesForCountry = (countryName: string) => {
