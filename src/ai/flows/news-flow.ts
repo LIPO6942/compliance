@@ -1570,20 +1570,20 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
         const detectedFlash = detectRegulatoryFlash(item.title, item.description || '', item.source);
         const countryListChange = isRecent60d ? detectCountryListChange(item) : undefined;
         // Un document ancien (> 60 jours) garde sa vraie date mais n'est jamais promu en Flash récent
-        const isFlash = isRecent60d && Boolean(item.isFlash || detectedFlash.isFlash || countryListChange);
-        const flashType = countryListChange?.authority || (isFlash ? (item.flashType || detectedFlash.flashType) : undefined);
+        const isFlash = isRecent60d && Boolean(item.isFlash || detectedFlash.isFlash);
+        const flashType = isFlash ? (item.flashType || detectedFlash.flashType) : undefined;
 
-        if (isFlash && !countryListChange) {
+        if (isFlash) {
             isTunisiaRelated = true;
             score += (24 * 60 * 60 * 1000 * 90);
         }
 
-        const country = countryListChange ? 'INTL' : (isTunisiaRelated ? 'TN' : (item.country || 'INTL'));
+        const country = isTunisiaRelated ? 'TN' : (item.country || 'INTL');
         return enrichWithOpenAccessSource(
             {
                 ...item,
                 score,
-                isHighPriority: countryListChange ? false : isTunisiaRelated,
+                isHighPriority: isTunisiaRelated,
                 country,
                 isFlash,
                 flashType,
