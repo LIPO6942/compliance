@@ -23,6 +23,7 @@ import { useDocuments } from "@/contexts/DocumentsContext";
 import { useDocumentTypes } from "@/contexts/DocumentTypesContext";
 import { useIdentifiedRegulations } from "@/contexts/IdentifiedRegulationsContext";
 import { useMatrixConfig } from "@/contexts/MatrixConfigContext";
+import { parseCountryListMatrixNotes, resolveCountryMatrixNames, type CountryListMatrixNote } from "@/lib/country-list-notes";
 import type { RiskMappingItem, ActivityItem, ComplianceTask, ActionItem, NewsItem } from "@/types/compliance";
 import { useRouter } from "next/navigation";
 import { Logo } from "@/components/icons/Logo";
@@ -62,7 +63,8 @@ export default function DashboardPage() {
   const { documentTypes } = useDocumentTypes();
   const { identifiedRegulations, createAlertFromNewsItem } = useIdentifiedRegulations();
   const { risks, editRisk } = useRiskMapping();
-  const { overrides: matrixOverrides } = useMatrixConfig();
+  const { overrides: matrixOverrides, baselineOverrides, updateOverride, loading: matrixConfigLoading } = useMatrixConfig();
+  const [savingCountryListKey, setSavingCountryListKey] = React.useState<string | null>(null);
 
   // Utilités pour le cycle des points d'action (idempotent avec risk-mapping/page)
   const cycleActionStatus = (s: number): 0 | 33 | 66 | 100 => {
@@ -153,6 +155,27 @@ export default function DashboardPage() {
     });
   }, [news, isPureBankingOnly]);
 
+  const countryListUpdates = React.useMemo(() => {
+    const updates: NewsItem[] = [];
+    const sourceRank = (item: NewsItem) =>
+      item.source === "UE" || item.source === "FATF" || item.source === "GAFI" ? 2 : 1;
+
+    for (const item of displayableNews) {
+      const change = item.countryListChange;
+      if (!change) continue;
+      const existingIndex = updates.findIndex(
+        existing => existing.countryListChange?.key === change.key
+      );
+      if (existingIndex < 0) {
+        updates.push(item);
+      } else if (sourceRank(item) > sourceRank(updates[existingIndex])) {
+        updates[existingIndex] = item;
+      }
+    }
+
+    return updates.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  }, [displayableNews]);
+
   const tunisiaNewsCount = React.useMemo(() => displayableNews.filter(n => n.isHighPriority || n.country === 'TN').length, [displayableNews]);
   const intlNewsCount = React.useMemo(() => displayableNews.filter(n => !n.isHighPriority && n.country !== 'TN').length, [displayableNews]);
 
@@ -205,6 +228,11 @@ export default function DashboardPage() {
   }, []);
 
   const activeFlash = React.useMemo(() => {
+    const activeCountryListUpdate = countryListUpdates.find(
+      item => !dismissedFlashIds.includes(item.id)
+    );
+    if (activeCountryListUpdate) return activeCountryListUpdate;
+
     const cgaNormativeRx = /r[eè]glement|avenant|circulaire|lcb-ft|lab-ft|blanchiment|agr[eé]ment|norme|loi|d[eé]cret|arr[eê]t[eé]|sanction|gel des avoirs|code des assurances/i;
     return displayableNews.find(n => (
       n.isFlash ||
@@ -212,7 +240,7 @@ export default function DashboardPage() {
       (n.source === 'CGA' && cgaNormativeRx.test(n.title || '')) ||
       (n.source === 'BCT' && isInsuranceItem(n))
     ) && !dismissedFlashIds.includes(n.id));
-  }, [displayableNews, dismissedFlashIds, isInsuranceItem]);
+  }, [countryListUpdates, displayableNews, dismissedFlashIds, isInsuranceItem]);
 
   const handleDismissFlash = (id: string) => {
     const updated = [...dismissedFlashIds, id];
@@ -223,6 +251,93 @@ export default function DashboardPage() {
   };
 
   const { toast } = useToast();
+
+  const getCountryListNotesForCountry = (countryName: string) => {
+    const notes = [
+      ...parseCountryListMatrixNotes(baselineOverrides?.country?.[countryName]?.countryListNotes),
+      ...parseCountryListMatrixNotes(matrixOverrides?.country?.[countryName]?.countryListNotes),
+    ];
+    const uniqueNotes: CountryListMatrixNote[] = [];
+    for (const note of notes) {
+      if (!uniqueNotes.some(existing => existing.key === note.key)) uniqueNotes.push(note);
+    }
+    return uniqueNotes;
+  };
+
+  const getCountryListActionForCountry = (item: NewsItem, countryName: string) => {
+    const change = item.countryListChange!;
+    const isAdded = change.addedCountries?.includes(countryName) || false;
+    const isRemoved = change.removedCountries?.includes(countryName) || false;
+    if (isAdded && isRemoved) return "updated" as const;
+    if (isRemoved) return "removed" as const;
+    if (isAdded) return "added" as const;
+    return change.action;
+  };
+
+  const getCountryListNoteKey = (item: NewsItem, countryName: string) => {
+    const change = item.countryListChange!;
+    return [change.authority, change.listType, getCountryListActionForCountry(item, countryName), item.date, countryName].join(":");
+  };
+
+  const addCountryListNotesToMatrix = async (item: NewsItem) => {
+    const change = item.countryListChange;
+    if (!change) return;
+    const countryNames = resolveCountryMatrixNames(change.countries);
+    if (countryNames.length === 0) {
+      toast({ title: "Aucun pays correspondant", description: "Les pays détectés ne correspondent pas aux pays paramétrés dans la matrice.", variant: "destructive" });
+      return;
+    }
+
+    setSavingCountryListKey(change.key);
+    let addedCount = 0;
+    try {
+      for (const countryName of countryNames) {
+        const key = getCountryListNoteKey(item, countryName);
+        const currentNotes = getCountryListNotesForCountry(countryName);
+        if (currentNotes.some(note => note.key === key)) continue;
+
+        const note: CountryListMatrixNote = {
+          authority: change.authority,
+          listType: change.listType,
+          action: getCountryListActionForCountry(item, countryName),
+          countries: [countryName],
+          key,
+          date: item.date,
+          title: item.title,
+          url: item.url,
+        };
+        await updateOverride("country", countryName, {
+          countryListNotes: JSON.stringify([...currentNotes, note]),
+        }, user?.name || user?.email || "Utilisateur", countryName);
+        addedCount += 1;
+      }
+
+      toast({
+        title: addedCount > 0 ? "Mention ajoutée à la matrice" : "Mention déjà présente",
+        description: addedCount > 0
+          ? `Une remarque de veille a été ajoutée pour ${addedCount} pays. Les niveaux de risque restent inchangés.`
+          : "Cette actualité est déjà enregistrée dans les paramètres des pays.",
+      });
+    } catch (error) {
+      console.error("[Dashboard] Erreur lors de l'ajout des remarques pays :", error);
+      toast({ title: "Échec de l'enregistrement", description: "La remarque n'a pas pu être enregistrée dans la matrice.", variant: "destructive" });
+    } finally {
+      setSavingCountryListKey(null);
+    }
+  };
+
+  const activeFlashCountryNames = activeFlash?.countryListChange
+    ? resolveCountryMatrixNames(activeFlash.countryListChange.countries)
+    : [];
+  const activeFlashMentionAlreadySaved = Boolean(
+    activeFlash?.countryListChange
+    && activeFlashCountryNames.length > 0
+    && activeFlashCountryNames.every(countryName =>
+      getCountryListNotesForCountry(countryName).some(note =>
+        note.key === getCountryListNoteKey(activeFlash, countryName)
+      )
+    )
+  );
 
   const handleConvertFlashToAlert = async (item: any) => {
     try {
@@ -1760,7 +1875,7 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        {/* Flash Réglementaire Tunisie (JORT / CGA / BCT) */}
+        {/* Bandeau réglementaire de production : flash tunisien ou évolution GAFI / UE */}
         {activeFlash && (
           <div className="group/flash relative overflow-hidden rounded-2xl bg-gradient-to-r from-rose-950 via-rose-900 to-slate-900 border border-rose-500/40 p-5 text-white shadow-xl shadow-rose-950/20 backdrop-blur-md animate-in fade-in slide-in-from-top-3 duration-500">
             <div className="absolute top-0 right-0 -mt-8 -mr-8 w-40 h-40 bg-rose-500/20 rounded-full blur-3xl pointer-events-none" />
@@ -1772,10 +1887,14 @@ export default function DashboardPage() {
                 <div className="space-y-1.5">
                   <div className="flex items-center gap-2 flex-wrap">
                     <Badge className="bg-rose-500 text-white text-[9px] font-black uppercase tracking-wider px-2 py-0.5 shadow-sm">
-                      🚨 FLASH RÉGLEMENTAIRE TUNISIE
+                      {activeFlash.countryListChange ? "🚨 MISE À JOUR DES LISTES GAFI / UE" : "🚨 FLASH RÉGLEMENTAIRE TUNISIE"}
                     </Badge>
                     <Badge variant="outline" className="text-rose-200 border-rose-400/40 bg-rose-500/10 text-[9px] font-bold">
-                      Source : {activeFlash.flashType || activeFlash.source}
+                      Source : {activeFlash.countryListChange?.authority === "GAFI"
+                        ? "GAFI / FATF"
+                        : activeFlash.countryListChange?.authority === "UE"
+                          ? "Union européenne"
+                          : activeFlash.flashType || activeFlash.source}
                     </Badge>
                     {isInsuranceItem(activeFlash) && (
                       <Badge variant="outline" className="text-emerald-300 border-emerald-400/40 bg-emerald-500/20 text-[9px] font-bold" title="Texte réglementaire applicable au secteur des assurances">
@@ -1797,6 +1916,15 @@ export default function DashboardPage() {
                       {activeFlash.description}
                     </p>
                   )}
+                  {activeFlash.countryListChange && (
+                    <p className="text-[10px] font-semibold text-rose-100/90">
+                      {activeFlash.countryListChange.removedCountries?.length
+                        ? `Pays retirés : ${activeFlash.countryListChange.removedCountries.join(", ")}`
+                        : activeFlash.countryListChange.addedCountries?.length
+                          ? `Pays ajoutés : ${activeFlash.countryListChange.addedCountries.join(", ")}`
+                          : `Pays concernés : ${activeFlash.countryListChange.countries.join(", ")}`}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -1812,6 +1940,25 @@ export default function DashboardPage() {
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
                       {activeFlash.openAccessUrl ? 'Accès libre' : 'Consulter'}
+                    </Button>
+                  )}
+                  {activeFlash.countryListChange && activeFlashCountryNames.length > 0 && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={matrixConfigLoading || savingCountryListKey === activeFlash.countryListChange.key || activeFlashMentionAlreadySaved}
+                      onClick={() => void addCountryListNotesToMatrix(activeFlash)}
+                      className="h-8 text-xs font-bold text-violet-200 hover:text-white hover:bg-violet-500/20 rounded-xl gap-1.5"
+                      title="Ajouter la mention au paramètre Pays de la matrice des risques"
+                    >
+                      <PlusCircle className="h-3.5 w-3.5" />
+                      {matrixConfigLoading
+                        ? "Chargement…"
+                        : savingCountryListKey === activeFlash.countryListChange.key
+                          ? "Enregistrement…"
+                          : activeFlashMentionAlreadySaved
+                            ? "Mention ajoutée"
+                            : "+ Mention Matrice"}
                     </Button>
                   )}
                   <Button
@@ -1858,7 +2005,7 @@ export default function DashboardPage() {
                 <button
                   onClick={() => handleDismissFlash(activeFlash.id)}
                   className="p-1.5 text-rose-300/70 hover:text-white hover:bg-white/10 rounded-lg transition-colors ml-1"
-                  title="Masquer cette notification flash"
+                  title={activeFlash.countryListChange ? "Masquer cette annonce de liste" : "Masquer cette notification flash"}
                 >
                   <X className="h-4 w-4" />
                 </button>
