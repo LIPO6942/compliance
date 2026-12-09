@@ -144,8 +144,6 @@ export default function DashboardPage() {
   const displayableNews = React.useMemo(() => {
     const adminNoiseRx = /avis de consultation|consultation n°|appel d['’]offres?|march[ée] public|cahier des charges|d[ée]signation d['’]un consultant|consultant \(erp\)|concours externe|concours interne|ouverture de concours|avis de recrutement/i;
     return news.filter(n => {
-      // Ces mises à jour sont affichées une seule fois dans le bandeau global.
-      if (n.countryListChange) return false;
       if (isPureBankingOnly(n)) return false;
       const text = `${n.title || ''} ${n.description || ''}`;
       if (adminNoiseRx.test(text) && !/\b(décret|arrêté|circulaire|règlement n°|loi n°|lcb-ft|lab-ft|blanchiment)\b/i.test(text)) {
