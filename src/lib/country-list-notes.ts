@@ -16,11 +16,11 @@ const normalizeCountryName = (value: string) => value
   .replace(/\s+/g, " ")
   .trim();
 
-const countryNamesByNormalizedName = new Map(
-  COUNTRIES_DATA.map((country) => [normalizeCountryName(country.name), country.name])
+const countryNamesByNormalizedName = new Map<string, string>(
+  COUNTRIES_DATA.map((country) => [normalizeCountryName(country.name), country.name] as const)
 );
 
-const countryNameAliases = new Map([
+const countryNameAliases = new Map<string, string>([
   ["algeria", "Algérie"],
   ["ivory coast", "Côte d’Ivoire"],
   ["cote d ivoire", "Côte d’Ivoire"],
@@ -72,10 +72,10 @@ export function formatCountryListMatrixNote(note: CountryListMatrixNote): string
       ? "liste grise du GAFI"
       : "liste noire du GAFI";
   const movement = note.action === "removed"
-    ? "Retrait de"
+    ? "Retrait annoncé de"
     : note.action === "added"
-      ? "Ajout à"
-      : "Mise à jour de";
+      ? "Ajout annoncé à"
+      : "Mise à jour annoncée de";
   const date = note.date.split("-").reverse().join("/");
   return `${movement} la ${listLabel} · ${date}`;
 }
