@@ -223,6 +223,8 @@ const ComplianceNewsOutputSchema = z.array(
             listType: z.enum(["black-list", "grey-list", "eu-high-risk"]),
             action: z.enum(["added", "removed", "updated"]),
             countries: z.array(z.string()),
+            addedCountries: z.array(z.string()).optional(),
+            removedCountries: z.array(z.string()).optional(),
             key: z.string(),
         }).optional(),
         translatedTitle: z.string().optional(),
@@ -1349,6 +1351,57 @@ function extractCountryListNames(text: string): string[] {
     return Array.from(countries).sort((a, b) => a.localeCompare(b, "fr"));
 }
 
+function extractCountryListActionCountries(text: string): { addedCountries: string[]; removedCountries: string[] } {
+    const actionPattern = /\b(?:add(?:s|ed|ing)?|include[sd]?|place[sd]?|designat(?:e|es|ed)|classif(?:y|ies|ied)|ajout(?:s|e|er|é|és|ée|ées)?|inscri(?:t|ts|te|tes)|class(?:e|er|é|és|ée|ées)|list(?:s|ed|ing)|remov(?:e|es|ed|ing)|delist(?:s|ed|ing)?|drop(?:s|ped|ping)?|withdraw(?:s|n|ing)?|retrait(?:s)?|retir(?:e|er|é|és|ée|ées)|déclass(?:e|er|é|és|ée|ées)|exclu(?:t|e|es|s)|sorti(?:e|es|s)|supprim(?:e|er|é|és|ée|ées)|suppression(?:s)?)\b/gi;
+    const matches = Array.from(text.matchAll(actionPattern));
+    const addedCountries = new Set<string>();
+    const removedCountries = new Set<string>();
+    const assignedBySentence = new Map<number, Set<string>>();
+
+    matches.forEach((match, index) => {
+        const actionIndex = match.index ?? 0;
+        const word = match[0];
+        const sentenceStart = Math.max(
+            text.lastIndexOf(".", actionIndex - 1),
+            text.lastIndexOf(";", actionIndex - 1),
+            text.lastIndexOf("\n", actionIndex - 1)
+        ) + 1;
+        const previous = matches[index - 1];
+        const previousIndex = previous?.index ?? -1;
+        const previousIsSameSentence = previousIndex >= sentenceStart;
+        const segmentStart = previousIsSameSentence
+            ? previousIndex + (previous?.[0].length ?? 0)
+            : sentenceStart;
+        const next = matches[index + 1];
+        const nextIndex = next?.index ?? text.length;
+        const periodIndex = text.indexOf(".", actionIndex + word.length);
+        const semicolonIndex = text.indexOf(";", actionIndex + word.length);
+        const sentenceEnd = Math.min(
+            periodIndex < 0 ? text.length : periodIndex,
+            semicolonIndex < 0 ? text.length : semicolonIndex
+        );
+        const segmentEnd = Math.min(nextIndex, sentenceEnd);
+        const segment = text.slice(segmentStart, segmentEnd);
+        const isNegative = /\b(?:not|never|will not|no longer)\s+(?:be\s+)?$/i.test(text.slice(Math.max(sentenceStart, actionIndex - 35), actionIndex));
+        if (isNegative) return;
+
+        const sentenceCountries = assignedBySentence.get(sentenceStart) || new Set<string>();
+        const countries = extractCountryListNames(segment).filter(country => !sentenceCountries.has(country));
+        const isRemoval = /^(?:remov|delist|drop|withdraw|retrait|retir|déclass|exclu|sorti|supprim|suppression)/i.test(word);
+        const target = isRemoval ? removedCountries : addedCountries;
+        countries.forEach(country => {
+            target.add(country);
+            sentenceCountries.add(country);
+        });
+        assignedBySentence.set(sentenceStart, sentenceCountries);
+    });
+
+    return {
+        addedCountries: Array.from(addedCountries).sort((a, b) => a.localeCompare(b, "fr")),
+        removedCountries: Array.from(removedCountries).sort((a, b) => a.localeCompare(b, "fr")),
+    };
+}
+
 function detectCountryListChange(item: NewsItem): NonNullable<NewsItem["countryListChange"]> | undefined {
     const text = [item.originalTitle, item.title, item.description, item.url]
         .filter(Boolean)
@@ -1385,17 +1438,34 @@ function detectCountryListChange(item: NewsItem): NonNullable<NewsItem["countryL
     const hasUpdated = /\b(?:updated?|updates|update|amend(?:ed|s|ing)?|modifi(?:e|ed|er|é|és|ée|ées)|actualis(?:e|ed|er|é|és|ée|ées)|révis(?:e|er|é|és|ée|ées)|mise à jour)\b/i.test(text);
     if (!hasAdded && !hasRemoved && !hasUpdated) return undefined;
 
+    const countryActions = extractCountryListActionCountries(text);
     const countries = Array.from(new Set([
         ...extractCountryListNames([item.originalTitle, item.title].filter(Boolean).join(" ")),
         ...extractCountryListNames(item.description || ""),
+        ...countryActions.addedCountries,
+        ...countryActions.removedCountries,
     ])).sort((a, b) => a.localeCompare(b, "fr"));
-    const action = (hasAdded && hasRemoved) || hasUpdated ? "updated" : hasAdded ? "added" : "removed";
+    const action = countryActions.addedCountries.length > 0 && countryActions.removedCountries.length > 0
+        ? "updated"
+        : countryActions.addedCountries.length > 0
+            ? "added"
+            : countryActions.removedCountries.length > 0
+                ? "removed"
+                : (hasAdded && hasRemoved) || hasUpdated ? "updated" : hasAdded ? "added" : "removed";
     const identity = countries.length > 0
         ? countries.join("|")
         : normalizeCountryListText(item.originalTitle || item.title).slice(0, 140) + "|" + item.date;
     const key = [authority, listType, action, identity].join(":");
 
-    return { authority, listType, action, countries, key };
+    return {
+        authority,
+        listType,
+        action,
+        countries,
+        addedCountries: countryActions.addedCountries,
+        removedCountries: countryActions.removedCountries,
+        key,
+    };
 }
 
 async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
@@ -1592,9 +1662,23 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
         const preferredChange = preferredItem.countryListChange!;
         const countries = Array.from(new Set([...existingChange.countries, ...itemChange.countries]))
             .sort((a, b) => a.localeCompare(b, "fr"));
-        const action = existingChange.action === itemChange.action
-            ? existingChange.action
-            : "updated";
+        const addedCountries = Array.from(new Set([
+            ...(existingChange.addedCountries || []),
+            ...(itemChange.addedCountries || []),
+        ])).sort((a, b) => a.localeCompare(b, "fr"));
+        const removedCountries = Array.from(new Set([
+            ...(existingChange.removedCountries || []),
+            ...(itemChange.removedCountries || []),
+        ])).sort((a, b) => a.localeCompare(b, "fr"));
+        const action = addedCountries.length > 0 && removedCountries.length > 0
+            ? "updated"
+            : addedCountries.length > 0
+                ? "added"
+                : removedCountries.length > 0
+                    ? "removed"
+                    : existingChange.action === itemChange.action
+                        ? existingChange.action
+                        : "updated";
         const identity = countries.length > 0
             ? countries.join("|")
             : normalizeCountryListText(preferredItem.originalTitle || preferredItem.title).slice(0, 140) + "|" + preferredItem.date;
@@ -1606,6 +1690,8 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
                 ...preferredChange,
                 action,
                 countries,
+                addedCountries,
+                removedCountries,
                 key,
             },
         };
