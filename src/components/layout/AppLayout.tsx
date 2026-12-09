@@ -46,7 +46,6 @@ import {
   Activity,
   GraduationCap,
   ArrowLeftRight,
-  Plus,
 } from "lucide-react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import {
@@ -251,6 +250,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const currentTab = searchParams.get('tab');
+  const isRiskMatrixPage = pathname === "/risk-mapping" && currentTab === "matrix";
   const isMobile = useIsMobile();
   const { user, isLoaded, logout } = useUser();
   const { teamMembers } = useTeam();
@@ -488,11 +488,11 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
         )}
 
         <div className="sticky top-0 z-30">
-          {countryListUpdates.length > 0 && (
+          {!isRiskMatrixPage && countryListUpdates.length > 0 && (
             <div role="alert" aria-live="assertive" className="border-b border-rose-800 bg-rose-700 px-3 py-2 text-white shadow-sm sm:px-6 md:px-8">
               <div className="flex items-start gap-3">
                 <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-100" />
-                <div className="min-w-0 flex-1 space-y-2">
+                <div className="min-w-0 flex-1 space-y-1">
                   <p className="text-[10px] font-black uppercase tracking-[0.16em] text-rose-100">
                     Mise à jour des listes de pays à haut risque
                   </p>
@@ -511,31 +511,34 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                       getCountryListNotesForCountry(countryName).some((note) => note.key === getCountryListNoteKey(item, countryName))
                     );
                     const isSaving = savingCountryListKey === change.key;
+                    const countrySummaryParts: string[] = [];
+                    if (change.removedCountries?.length) {
+                      countrySummaryParts.push("Retirés : " + change.removedCountries.join(", "));
+                    }
+                    if (change.addedCountries?.length) {
+                      countrySummaryParts.push("Ajoutés : " + change.addedCountries.join(", "));
+                    }
+                    if (countrySummaryParts.length === 0 && change.countries.length > 0) {
+                      countrySummaryParts.push("Pays concernés : " + change.countries.join(", "));
+                    }
+                    const countrySummary = countrySummaryParts.join(" · ");
+
                     return (
-                      <div key={change.key} className="flex flex-col gap-1 border-t border-rose-300/25 pt-2 sm:flex-row sm:items-start sm:gap-3">
+                      <div key={change.key} className="flex flex-col gap-1 border-t border-rose-300/25 pt-2 sm:flex-row sm:items-center sm:gap-3">
                         <div className="min-w-0 flex-1">
                           <p className="text-xs font-bold leading-snug">
                             {sourceLabel} · {listLabel} · {item.title}
                           </p>
-                          {item.description && (
-                            <p className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-rose-100/90">
-                              {item.description}
-                            </p>
-                          )}
-                          {((change.removedCountries?.length || 0) > 0 || (change.addedCountries?.length || 0) > 0) ? (
-                            <div className="mt-1 space-y-0.5 text-[10px] font-semibold text-rose-50">
-                              {change.removedCountries && change.removedCountries.length > 0 && (
-                                <p>Pays retirés : {change.removedCountries.join(", ")}</p>
-                              )}
-                              {change.addedCountries && change.addedCountries.length > 0 && (
-                                <p>Pays ajoutés : {change.addedCountries.join(", ")}</p>
-                              )}
-                            </div>
-                          ) : change.countries.length > 0 ? (
-                            <p className="mt-1 text-[10px] font-semibold text-rose-50">
-                              Pays concernés : {change.countries.join(", ")}
-                            </p>
-                          ) : null}
+                          <div className="flex min-w-0 flex-wrap items-center gap-x-2">
+                            {item.description && (
+                              <p className="line-clamp-1 text-[11px] leading-relaxed text-rose-100/90">
+                                {item.description}
+                              </p>
+                            )}
+                            {countrySummary && (
+                              <p className="text-[10px] font-semibold text-rose-50">{countrySummary}</p>
+                            )}
+                          </div>
                         </div>
                         <div className="flex shrink-0 flex-wrap items-center gap-2">
                           {item.url && (
@@ -552,18 +555,17 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                             <Button
                               type="button"
                               size="sm"
-                              variant="secondary"
+                              variant="ghost"
                               disabled={matrixConfigLoading || isSaving || allMentionsSaved}
                               onClick={() => void addCountryListNotesToMatrix(item)}
-                              className="h-7 border border-white/40 bg-white/95 px-2.5 text-[10px] font-bold text-rose-800 hover:bg-rose-50"
+                              className="h-6 px-1.5 text-[10px] font-bold text-rose-50 hover:bg-rose-600 hover:text-white disabled:opacity-70"
                             >
-                              <Plus className="mr-1 h-3 w-3" />
                               {matrixConfigLoading
-                                ? "Chargement des paramètres…"
+                                ? "Chargement…"
                                 : isSaving
                                   ? "Enregistrement…"
                                   : allMentionsSaved
-                                    ? matrixCountryNames.length === 1 ? "Mention ajoutée" : "Mentions ajoutées"
+                                    ? "Mention ajoutée"
                                     : "Ajouter à la matrice"}
                             </Button>
                           )}
