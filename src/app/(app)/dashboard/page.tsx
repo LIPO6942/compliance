@@ -529,6 +529,26 @@ export default function DashboardPage() {
   const [riskFactorLogs, setRiskFactorLogs] = React.useState<any[]>([]);
   const [showAllRiskLogs, setShowAllRiskLogs] = React.useState(false);
   const [riskLogsModalView, setRiskLogsModalView] = React.useState<'consolidated' | 'all'>('consolidated');
+  const dashboardRiskFactorLogs = React.useMemo(() => riskFactorLogs.filter((log) => {
+    const note = String(log.note || "");
+    const fieldSegment = note.match(/Modification sur\s*[«"]([^»"]+)[»"]\s*:\s*([^()]+)/i)?.[2] || "";
+    const fields = [
+      ...fieldSegment.split(","),
+      ...Object.keys(log.changedFields || {}),
+    ].map(field => field.trim().replace(/\s*\([^)]*\)/g, "").toLowerCase().replace(/[^a-z]/g, ""));
+
+    const isCountryListNote = fields.includes("countrylistnotes");
+    const changesRiskFactor = fields.some(field =>
+      ["gafi", "corruption", "oecd", "terrorism", "otherdominant"].includes(field)
+    );
+    const riskChanged = Boolean(
+      log.oldRisk && log.newRisk
+      && String(log.oldRisk).toUpperCase() !== String(log.newRisk).toUpperCase()
+    );
+
+    // Les remarques de veille sont conservées dans les journaux d'audit, mais elles ne modifient pas le score.
+    return !(isCountryListNote && !changesRiskFactor && !riskChanged);
+  }), [riskFactorLogs]);
 
   // Computed / inferred risk transitions for individual matrix modification logs
   const riskTransitionsMap = React.useMemo(() => {
@@ -604,9 +624,9 @@ export default function DashboardPage() {
 
   // Consolidate logs by country per day to only display the finality (e.g. RE -> RM)
   const consolidatedRiskLogs = React.useMemo(() => {
-    if (!riskFactorLogs || riskFactorLogs.length === 0) return [];
+    if (!dashboardRiskFactorLogs || dashboardRiskFactorLogs.length === 0) return [];
 
-    const chronological = [...riskFactorLogs].sort(
+    const chronological = [...dashboardRiskFactorLogs].sort(
       (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
     );
 
@@ -799,7 +819,7 @@ export default function DashboardPage() {
     return consolidated.sort(
       (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
     );
-  }, [riskFactorLogs, riskTransitionsMap, matrixOverrides]);
+  }, [dashboardRiskFactorLogs, riskTransitionsMap, matrixOverrides]);
 
   const renderRiskTransition = (transition?: { oldRisk?: string; newRisk?: string }) => {
     if (!transition || !transition.oldRisk || !transition.newRisk) return null;
@@ -4038,7 +4058,7 @@ export default function DashboardPage() {
                           : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
                       )}
                     >
-                      Toutes les étapes ({riskFactorLogs.length})
+                      Toutes les étapes ({dashboardRiskFactorLogs.length})
                     </button>
                   </div>
                   <button onClick={() => setShowAllRiskLogs(false)} className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-900 rounded-lg text-slate-400 hover:text-slate-600 transition-colors">✕</button>
@@ -4047,7 +4067,7 @@ export default function DashboardPage() {
 
               {/* Scrollable list */}
               <div className="p-5 overflow-y-auto space-y-3 flex-1">
-                {(riskLogsModalView === 'consolidated' ? consolidatedRiskLogs : riskFactorLogs).map((log: any) => {
+                {(riskLogsModalView === 'consolidated' ? consolidatedRiskLogs : dashboardRiskFactorLogs).map((log: any) => {
                   const userInitial = String(log.user || "U").trim().charAt(0).toUpperCase();
                   const trans = (log.oldRisk && log.newRisk) ? { oldRisk: log.oldRisk, newRisk: log.newRisk } : riskTransitionsMap[log.id || log.date];
                   const mainFactor = (log.factors && log.factors[0]) || (log.countryName ? "PAYS" : "MATRICE");
