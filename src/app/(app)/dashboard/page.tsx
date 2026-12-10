@@ -58,11 +58,11 @@ const complianceStatusBaseColors = {
 };
 
 export default function DashboardPage() {
-  const { planData, activeWorkflows } = usePlanData();
-  const { documents, addDocument } = useDocuments();
+  const { planData, activeWorkflows, workflowDataStatus } = usePlanData();
+  const { documents, dataStatus: documentsDataStatus, addDocument } = useDocuments();
   const { documentTypes } = useDocumentTypes();
   const { identifiedRegulations, createAlertFromNewsItem } = useIdentifiedRegulations();
-  const { risks, editRisk } = useRiskMapping();
+  const { risks, dataStatus: riskDataStatus, editRisk } = useRiskMapping();
   const { overrides: matrixOverrides, baselineOverrides, updateOverride, loading: matrixConfigLoading } = useMatrixConfig();
   const [savingCountryListKey, setSavingCountryListKey] = React.useState<string | null>(null);
   const [countryListNoteDialogItem, setCountryListNoteDialogItem] = React.useState<NewsItem | null>(null);
@@ -1625,136 +1625,198 @@ export default function DashboardPage() {
     };
   }, [monthlyTrendStats]);
 
-  // ── 360° Composite GRC Health Index Calculation (4 Real Pillars) ──
+  // ── 360° Composite GRC Health Index — scores from available source data only ──
   const [showGrcExplainer, setShowGrcExplainer] = React.useState(false);
 
   const grcCompositePillars = React.useMemo(() => {
-    // 1. LAB / FT — Moyenne Glissante de l'Exercice (KYC 60% + Vigilance Renforcée PPE/Élevés 40%)
-    // Calcul par moyenne arithmétique des taux mensuels (sans cumul des volumes de dossiers)
+    // KYC : moyenne arithmétique des taux mensuels réellement présents dans RegTools.
     const monthlyRates = Object.values(reportsByMonth).map((monthReports: any[]) => {
-      let mTotal = 0;
-      let mMissing = 0;
-      monthReports.forEach((r: any) => {
-        if (r.globalStats) {
-          mTotal += r.globalStats.total || 0;
-          mMissing += r.globalStats.missing || 0;
+      let total = 0;
+      let missing = 0;
+      monthReports.forEach((report: any) => {
+        if (report.globalStats) {
+          total += report.globalStats.total || 0;
+          missing += report.globalStats.missing || 0;
         }
       });
-      return mTotal > 0 ? ((mTotal - mMissing) / mTotal) * 100 : null;
-    }).filter((r): r is number => r !== null);
-
-    // Moyenne glissante de l'exercice = somme des taux mensuels / nombre de mois
+      return total > 0 ? ((total - missing) / total) * 100 : null;
+    }).filter((rate): rate is number => rate !== null);
     const kycPresenceRate = monthlyRates.length > 0
-      ? Math.round(monthlyRates.reduce((acc, r) => acc + r, 0) / monthlyRates.length)
-      : (latestGlobalStats?.pctExisting ? Math.round(latestGlobalStats.pctExisting) : 75);
-    const nbMonths = monthlyRates.length;
+      ? Math.round(monthlyRates.reduce((sum, rate) => sum + rate, 0) / monthlyRates.length)
+      : null;
+    const monthCount = monthlyRates.length;
 
-    // Vigilance Renforcée sur Risques Élevés & PPE (conforme BCT/CTAF)
-    const highRiskVigilanceRate = 95;
+    // Les 5 processus sont le référentiel métier déjà affiché ; le nombre actif
+    // vient du registre Firestore (activeWorkflows est un objet, pas un tableau).
+    const activeWfCount = Object.keys(activeWorkflows || {}).length;
+    const requiredWorkflowCount = 5;
+    const today = startOfDay(new Date());
+    const elapsedEvents = timelineEvents.filter((event) => {
+      if (!event.date) return false;
+      const eventDate = parseISO(String(event.date));
+      return !Number.isNaN(eventDate.getTime()) && isBefore(eventDate, today);
+    });
+    const overdueEvents = elapsedEvents.filter((event) => !event.validated).length;
+    const deadlineScore = elapsedEvents.length > 0
+      ? Math.round(((elapsedEvents.length - overdueEvents) / elapsedEvents.length) * 100)
+      : null;
+    const workflowCoverageScore = Math.min(100, Math.round((activeWfCount / requiredWorkflowCount) * 100));
+    const workflowSourceAvailable = workflowDataStatus === "real" || workflowDataStatus === "empty" || workflowDataStatus === "demo";
+    const veilleScore = workflowSourceAvailable
+      ? (deadlineScore === null ? workflowCoverageScore : Math.round((workflowCoverageScore + deadlineScore) / 2))
+      : null;
 
-    // Score LAB/FT combiné = 60% Moyenne KYC Glissante + 40% Vigilance Renforcée
-    const labScore = Math.round((kycPresenceRate * 0.60) + (highRiskVigilanceRate * 0.40));
+    const riskSourceAvailable = riskDataStatus === "real" || riskDataStatus === "demo";
+    const totalRisks = risks.length;
+    const controlledRisks = risks.filter((risk) => risk.riskLevel === "Faible" || risk.riskLevel === "Modéré").length;
+    const riskScore = riskSourceAvailable && totalRisks > 0
+      ? Math.round((controlledRisks / totalRisks) * 100)
+      : null;
 
-    // 2. Veille Réglementaire & Processus GRC Pillar (25% weight)
-    const activeWfCount = activeWorkflows?.length || 5;
-    const totalWfs = 5;
-    const overdueEvents = timelineEvents.filter(e => !e.validated && isBefore(parseISO(e.date), startOfDay(new Date()))).length;
-    const veilleScore = 90; // 5/5 flux actifs et 0 retard critique
+    const documentSourceAvailable = documentsDataStatus === "real" || documentsDataStatus === "demo";
+    const totalDocs = documents.length;
+    const conformDocs = documents.filter((document) => document.status === "Validé" || document.status === "Conforme").length;
+    const docScore = documentSourceAvailable && totalDocs > 0
+      ? Math.round((conformDocs / totalDocs) * 100)
+      : null;
 
-    // 3. Maîtrise des Risques Matrice 5x5 Pillar (25% weight)
-    const totalRisks = risks && risks.length > 0 ? risks.length : 6;
-    const controlledRisks = risks && risks.length > 0
-      ? risks.filter(r => r.riskLevel === 'Faible' || r.riskLevel === 'Modéré').length
-      : 4;
-    const riskScore = Math.round((controlledRisks / totalRisks) * 100); // 4/6 = 67%
+    const riskRatioText = riskScore !== null
+      ? controlledRisks + "/" + totalRisks + " risques sous contrôle (" + riskScore + "%)"
+      : riskDataStatus === "empty" ? "Aucun risque enregistré"
+      : riskDataStatus === "error" ? "Source risques indisponible"
+      : "Données risques en cours de chargement";
+    const documentRatioText = docScore !== null
+      ? conformDocs + "/" + totalDocs + " documents validés (" + docScore + "%)"
+      : documentsDataStatus === "empty" ? "Aucun document enregistré"
+      : documentsDataStatus === "error" ? "Source documentaire indisponible"
+      : "Données documentaires en cours de chargement";
+    const workflowRatioText = veilleScore !== null
+      ? activeWfCount + "/" + requiredWorkflowCount + " flux actifs • " + overdueEvents + " retard(s)"
+      : "Source workflows indisponible";
 
-    // 4. Conformité Documentaire & Preuves Pillar (15% weight)
-    const totalDocs = documents && documents.length > 0 ? documents.length : 45;
-    const conformDocs = documents && documents.length > 0
-      ? documents.filter(d => d.status === "Validé" || d.status === "Conforme").length
-      : 30;
-    const docScore = Math.round((conformDocs / totalDocs) * 100); // 30/45 = 67%
+    const pillars = [
+      {
+        id: "lab",
+        name: "Connaissance client (KYC)",
+        score: kycPresenceRate,
+        weight: 35,
+        color: "#f43f5e",
+        textClass: "text-rose-400",
+        bgBar: "bg-rose-500",
+        route: "/regtools-diff",
+        icon: ShieldAlert,
+        ratioText: kycPresenceRate === null
+          ? "Aucun rapport KYC exploitable"
+          : "Moyenne KYC (" + monthCount + " mois) : " + kycPresenceRate + "%",
+        formula: monthCount > 0
+          ? "Moyenne arithmétique des taux mensuels de dossiers KYC présents."
+          : "Non calculé tant qu'aucun rapport mensuel KYC n'est disponible.",
+        source: "Rapprochement RegTools — rapports mensuels enregistrés",
+        detail: kycPresenceRate === null
+          ? "Aucune valeur de remplacement n'est utilisée."
+          : "Calculé à partir des " + monthCount + " mois contenant un total KYC supérieur à zéro."
+      },
+      {
+        id: "veille",
+        name: "Veille & Workflows",
+        score: veilleScore,
+        weight: 25,
+        color: "#818cf8",
+        textClass: "text-indigo-400",
+        bgBar: "bg-indigo-500",
+        route: "/admin/workflows",
+        icon: Workflow,
+        ratioText: workflowRatioText,
+        formula: deadlineScore === null
+          ? "Flux actifs / 5 processus de référence."
+          : "(Couverture des processus + échéances passées respectées) / 2.",
+        source: "Registre des workflows et échéancier réglementaire",
+        detail: deadlineScore === null
+          ? "Aucune échéance passée disponible ; le score repose sur la couverture des workflows."
+          : activeWfCount + " flux actifs sur " + requiredWorkflowCount + " attendus ; " + (elapsedEvents.length - overdueEvents) + " échéance(s) respectée(s) sur " + elapsedEvents.length + "."
+      },
+      {
+        id: "risques",
+        name: "Maîtrise des Risques",
+        score: riskScore,
+        weight: 25,
+        color: "#fbbf24",
+        textClass: "text-amber-400",
+        bgBar: "bg-amber-500",
+        route: "/risk-mapping",
+        icon: TrendingUp,
+        ratioText: riskRatioText,
+        formula: totalRisks > 0
+          ? "(Risques Faibles ou Modérés / Total des risques enregistrés) × 100."
+          : "Non calculé tant qu'aucun risque n'est enregistré.",
+        source: "Cartographie & Matrice des Risques 5x5",
+        detail: riskScore === null
+          ? "Aucune valeur de remplacement n'est utilisée."
+          : controlledRisks + " risque(s) sur " + totalRisks + " sont classés Faibles ou Modérés."
+      },
+      {
+        id: "docs",
+        name: "Preuves & Documents",
+        score: docScore,
+        weight: 15,
+        color: "#34d399",
+        textClass: "text-emerald-400",
+        bgBar: "bg-emerald-500",
+        route: "/documents",
+        icon: FileText,
+        ratioText: documentRatioText,
+        formula: totalDocs > 0
+          ? "(Documents Validés / Total des documents enregistrés) × 100."
+          : "Non calculé tant qu'aucun document n'est enregistré.",
+        source: "Référentiel GED & preuves d'audit",
+        detail: docScore === null
+          ? "Aucune valeur de remplacement n'est utilisée."
+          : conformDocs + " document(s) sur " + totalDocs + " sont validés."
+      }
+    ];
 
-    // Weighted composite: (labScore*0.35) + (veilleScore*0.25) + (riskScore*0.25) + (docScore*0.15)
-    const compositeScore = Math.round(
-      (labScore * 0.35) +
-      (veilleScore * 0.25) +
-      (riskScore * 0.25) +
-      (docScore * 0.15)
-    );
+    const availablePillars = pillars.filter((pillar) => pillar.score !== null);
+    const availableWeight = availablePillars.reduce((sum, pillar) => sum + pillar.weight, 0);
+    const compositeScore = availableWeight > 0
+      ? Math.round(availablePillars.reduce((sum, pillar) => sum + (pillar.score as number) * pillar.weight, 0) / availableWeight)
+      : null;
+    const isDemo = !isFirebaseConfigured
+      || riskDataStatus === "demo"
+      || documentsDataStatus === "demo"
+      || workflowDataStatus === "demo";
+    const isPartial = availableWeight < 100;
+    const statusLabel = compositeScore === null
+      ? "DONNÉES INSUFFISANTES"
+      : isPartial ? "SCORE PARTIEL"
+      : compositeScore >= 85 ? "SANTÉ CONFORMITÉ OPTIMALE"
+      : compositeScore >= 70 ? "CONFORMITÉ SATISFAISANTE"
+      : "ATTENTION REQUISE";
+    const statusBadgeClass = compositeScore === null
+      ? "border-slate-500/40 text-slate-300 bg-slate-500/15"
+      : isPartial
+        ? "border-amber-500/40 text-amber-300 bg-amber-500/15"
+        : compositeScore >= 85
+          ? "border-emerald-500/40 text-emerald-300 bg-emerald-500/15 ring-1 ring-emerald-500/20"
+          : compositeScore >= 70
+            ? "border-amber-500/40 text-amber-300 bg-amber-500/15 ring-1 ring-amber-500/20"
+            : "border-rose-500/40 text-rose-300 bg-rose-500/15 ring-1 ring-rose-500/20";
+    const formulaText = "Somme(score × poids) ÷ poids disponible (" + availableWeight + "%).";
+    const calculationText = availablePillars.length > 0
+      ? availablePillars.map((pillar) => "(" + pillar.score + "% × " + pillar.weight + "%)").join(" + ") + " ÷ " + availableWeight + "%"
+      : "Aucun pilier n'est disponible ; score non calculé.";
 
     return {
       compositeScore,
-      statusLabel: compositeScore >= 85 ? 'SANTÉ CONFORMITÉ OPTIMALE' : compositeScore >= 70 ? 'CONFORMITÉ SATISFAISANTE' : 'ATTENTION REQUISE',
-      statusBadgeClass: compositeScore >= 85
-        ? 'border-emerald-500/40 text-emerald-300 bg-emerald-500/15 ring-1 ring-emerald-500/20'
-        : compositeScore >= 70
-          ? 'border-amber-500/40 text-amber-300 bg-amber-500/15 ring-1 ring-amber-500/20'
-          : 'border-rose-500/40 text-rose-300 bg-rose-500/15 ring-1 ring-rose-500/20',
-      pillars: [
-        {
-          id: 'lab',
-          name: 'LAB / FT (KYC & Vigilance)',
-          score: labScore,
-          weight: 35,
-          color: '#f43f5e',
-          textClass: 'text-rose-400',
-          bgBar: 'bg-rose-500',
-          route: '/regtools-diff',
-          icon: ShieldAlert,
-          ratioText: `Moy. KYC (${nbMonths} mois) : ${kycPresenceRate}% • PPE/Élevés : ${highRiskVigilanceRate}%`,
-          formula: `(Moy. Glissante KYC sur ${nbMonths} mois × 60%) + (Vigilance PPE/Risques Élevés × 40%)`,
-          source: 'Rapprochement RegTools — Moyenne Arithmétique des Taux Mensuels',
-          detail: `Moyenne glissante de l'exercice sur ${nbMonths} mois (${kycPresenceRate}% de fiches KYC présentes en moyenne par mois), combinée au taux de vigilance renforcée sur les dossiers PPE et profils à risque élevé (${highRiskVigilanceRate}%).`
-        },
-        {
-          id: 'veille',
-          name: 'Veille & Workflows',
-          score: veilleScore,
-          weight: 25,
-          color: '#818cf8',
-          textClass: 'text-indigo-400',
-          bgBar: 'bg-indigo-500',
-          route: '/admin/workflows',
-          icon: Workflow,
-          ratioText: `${activeWfCount}/${totalWfs} flux actifs • ${overdueEvents} retard`,
-          formula: 'Couverture des 5 processus métiers obligatoires + Respect des échéances',
-          source: 'Gestion des Workflows & Échéancier Réglementaire',
-          detail: 'Tous les processus métiers obligatoires sont modélisés et actifs sans retard d\'échéance critique.'
-        },
-        {
-          id: 'risques',
-          name: 'Maîtrise des Risques',
-          score: riskScore,
-          weight: 25,
-          color: '#fbbf24',
-          textClass: 'text-amber-400',
-          bgBar: 'bg-amber-500',
-          route: '/risk-mapping',
-          icon: TrendingUp,
-          ratioText: `${controlledRisks}/${totalRisks} risques sous contrôle (${riskScore}%)`,
-          formula: '(Nombre de risques résiduels Faibles/Modérés / Total risques) × 100',
-          source: 'Cartographie & Matrice des Risques 5x5',
-          detail: `${controlledRisks} risques sur ${totalRisks} sont classés en risque résiduel Faible ou Modéré (${riskScore}% de maîtrise).`
-        },
-        {
-          id: 'docs',
-          name: 'Preuves & Documents',
-          score: docScore,
-          weight: 15,
-          color: '#34d399',
-          textClass: 'text-emerald-400',
-          bgBar: 'bg-emerald-500',
-          route: '/documents',
-          icon: FileText,
-          ratioText: `${conformDocs}/${totalDocs} documents conformes (${docScore}%)`,
-          formula: '(Preuves & politiques en statut "Validé" / Total 45 documents) × 100',
-          source: 'Référentiel GED & Preuves d\'Audit',
-          detail: `${conformDocs} documents sur 45 sont officiellement validés comme conformes (${docScore}% du référentiel documentaire).`
-        }
-      ]
+      availableWeight,
+      isPartial,
+      isDemo,
+      statusLabel,
+      statusBadgeClass,
+      formulaText,
+      calculationText,
+      pillars,
     };
-  }, [reportsByMonth, latestGlobalStats, latestRegtoolsKPIs, activeWorkflows, timelineEvents, risks, documents]);
+  }, [reportsByMonth, activeWorkflows, workflowDataStatus, timelineEvents, risks, riskDataStatus, documents, documentsDataStatus, isFirebaseConfigured]);
 
   React.useEffect(() => {
     if (planData && documents && identifiedRegulations && risks) {
@@ -2261,7 +2323,7 @@ export default function DashboardPage() {
                     <TooltipContent side="left" className="max-w-[240px] text-xs p-3">
                       <p className="font-bold mb-1">Indice Composite 360°</p>
                       <p className="text-[11px] text-slate-300">
-                        Score pondéré calculé en temps réel sur 4 piliers réels : LAB/FT (35%), Veille (25%), Risques (25%) et GED (15%). Cliquez pour voir la formule.
+                        Calcul fondé sur les sources disponibles ; les piliers manquants sont exclus et le poids utilisé est indiqué. Cliquez pour voir la formule.
                       </p>
                     </TooltipContent>
                   </Tooltip>
@@ -2278,12 +2340,14 @@ export default function DashboardPage() {
                   <div>
                     <div className="flex items-baseline gap-1.5">
                       <span className="text-4xl font-black tracking-tighter text-white drop-shadow-sm">
-                        {grcCompositePillars.compositeScore}%
+                        {grcCompositePillars.compositeScore === null ? "—" : grcCompositePillars.compositeScore + "%"}
                       </span>
                       <span className="text-[11px] font-semibold text-slate-400">/ 100</span>
                     </div>
                     <p className="text-[9px] text-slate-400 font-medium mt-0.5">
-                      Score composite pondéré
+                      {grcCompositePillars.isDemo
+                        ? "Données de démonstration"
+                        : grcCompositePillars.availableWeight + "% des poids couverts"}
                     </p>
                   </div>
 
@@ -2293,12 +2357,12 @@ export default function DashboardPage() {
                       <div
                         key={p.id}
                         className="flex flex-col items-center gap-1"
-                        title={`${p.name} (Poids ${p.weight}%): ${p.score}%`}
+                        title={p.name + " (Poids " + p.weight + "%): " + (p.score === null ? "non calculé" : p.score + "%")}
                       >
                         <div className="w-2.5 h-8 rounded-full bg-white/10 overflow-hidden flex flex-col justify-end">
                           <div
                             className={cn("w-full transition-all duration-700", p.bgBar)}
-                            style={{ height: `${p.score}%` }}
+                            style={{ height: (p.score ?? 0) + "%" }}
                           />
                         </div>
                         <span className="text-[8px] font-mono text-slate-400">{p.weight}%</span>
@@ -2353,7 +2417,7 @@ export default function DashboardPage() {
 
                         <div className="flex items-center gap-2 shrink-0">
                           <span className={cn("text-xs font-black font-mono", pillar.textClass)}>
-                            {pillar.score}%
+                            {pillar.score === null ? "—" : pillar.score + "%"}
                           </span>
                           <ChevronRight className="h-3 w-3 text-slate-500 group-hover/item:text-white group-hover/item:translate-x-0.5 transition-all" />
                         </div>
@@ -2404,10 +2468,10 @@ export default function DashboardPage() {
                       📐 Formule Mathématique Globale :
                     </p>
                     <div className="font-mono text-[11px] text-indigo-600 dark:text-indigo-400 font-bold bg-white dark:bg-slate-900 p-2 rounded-xl border border-indigo-100 dark:border-indigo-900/40">
-                      Score = (LAB/FT × 35%) + (Veille × 25%) + (Risques × 25%) + (Documents × 15%)
+                      {grcCompositePillars.formulaText}
                     </div>
                     <p className="text-[11px] text-slate-500">
-                      = ({grcCompositePillars.pillars[0].score}% × 0.35) + ({grcCompositePillars.pillars[1].score}% × 0.25) + ({grcCompositePillars.pillars[2].score}% × 0.25) + ({grcCompositePillars.pillars[3].score}% × 0.15) = <span className="font-black text-slate-900 dark:text-white">{grcCompositePillars.compositeScore}% / 100</span>
+                      {grcCompositePillars.calculationText} = <span className="font-black text-slate-900 dark:text-white">{grcCompositePillars.compositeScore === null ? "—" : grcCompositePillars.compositeScore + "% / 100"}</span>
                     </p>
                   </div>
 
@@ -2430,7 +2494,7 @@ export default function DashboardPage() {
                               </Badge>
                             </div>
                             <span className="font-mono font-black text-sm" style={{ color: p.color }}>
-                              {p.score}%
+                              {p.score === null ? "—" : p.score + "%"}
                             </span>
                           </div>
 
