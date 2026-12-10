@@ -7,32 +7,44 @@ service cloud.firestore {
     // AUTHENTIFICATION
     // ============================================
     function isAuthenticated() {
-      return request.auth != null;
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isAuthorizedUser() {
+      return isAuthenticated()
+        && request.auth.token.email in [
+          'moslem.gouia@mae.tn',
+          'moslem@compliancenav.com',
+          'basma.machatt@mae.tn',
+          'basma@compliancenav.com',
+          'leila.kefi@mae.tn',
+          'leila@compliancenav.com'
+        ];
     }
 
     // ============================================
     // TEAM - Membres de l'équipe 
     // ============================================
     match /team/{memberId} {
-      allow read: if true;  // Public read
-      allow create, update, delete: if true;  // Ouvert en dev (à sécuriser en prod)
+      allow read: if isAuthorizedUser();
+      allow create, update, delete: if isAuthorizedUser();
     }
 
     // ============================================
     // PLAN - Plan de conformité principal
     // ============================================
     match /plan/{document=**} {
-      allow read, write: if true;  // Ouvert en dev
+      allow read, write: if isAuthorizedUser();
     }
 
     // ============================================
     // WORKFLOWS - Diagrammes Mermaid et workflows
     // ============================================
     match /workflows/{workflowId} {
-      allow read, write: if true;  // Ouvert en dev
+      allow read, write: if isAuthorizedUser();
       
       match /versions/{versionId} {
-        allow read, write: if true;
+        allow read, write: if isAuthorizedUser();
       }
     }
 
@@ -40,10 +52,10 @@ service cloud.firestore {
     // DOCUMENTS - Gestion documentaire
     // ============================================
     match /documents/{docId} {
-      allow read, write: if true;  // Ouvert en dev
+      allow read, write: if isAuthorizedUser();
       
       match /versions/{versionId} {
-        allow read, write: if true;
+        allow read, write: if isAuthorizedUser();
       }
     }
 
@@ -51,185 +63,185 @@ service cloud.firestore {
     // RISK-MAPPING - Cartographie des risques
     // ============================================
     match /riskMapping/{riskId} {
-      allow read, write: if true;  // Ouvert en dev
+      allow read, write: if isAuthorizedUser();
     }
 
     // ============================================
     // NEWS - Actualités et veille réglementaire
     // ============================================
     match /news/{newsId} {
-      allow read, write: if true;  // Ouvert en dev
+      allow read, write: if isAuthorizedUser();
     }
 
     // ============================================
     // KEYWORDS - Mots-clés de recherche
     // ============================================
     match /keywords/{keywordId} {
-      allow read, write: if true;  // Ouvert en dev
+      allow read, write: if isAuthorizedUser();
     }
 
     // ============================================
     // REGULATIONS - Réglementations identifiées
     // ============================================
     match /identifiedRegulations/{regId} {
-      allow read, write: if true;  // Ouvert en dev
+      allow read, write: if isAuthorizedUser();
     }
 
     // ============================================
     // OTHER COLLECTIONS (Training, Users, etc)
     // ============================================
     match /users/{userId} {
-      allow read, write: if isAuthenticated() && request.auth.uid == userId;
+      allow read, write: if isAuthorizedUser() && request.auth.uid == userId;
       
       match /{allPaths=**} {
-        allow read, write: if isAuthenticated() && request.auth.uid == userId;
+        allow read, write: if isAuthorizedUser() && request.auth.uid == userId;
       }
     }
     match /trainingRegistry/{document=**} {
-      allow read, write: if true;
+      allow read, write: if isAuthorizedUser();
     }
     match /sensitizationCampaigns/{document=**} {
-      allow read, write: if true;
+      allow read, write: if isAuthorizedUser();
     }
     match /upcomingSessions/{document=**} {
-      allow read, write: if true;
+      allow read, write: if isAuthorizedUser();
     }
     match /annualTrainingParticipants/{document=**} {
-      allow read, write: if true;
+      allow read, write: if isAuthorizedUser();
     }
     match /documentData/{document=**} {
-      allow read, write: if true;
+      allow read, write: if isAuthorizedUser();
     }
     match /riskMappingMeta/{document=**} {
-       allow read, write: if true;
+       allow read, write: if isAuthorizedUser();
     }
 
     match /tasks/{document=**} {
-      allow read, write: if true;
+      allow read, write: if isAuthorizedUser();
     }
     match /available_users/{document=**} {
-      allow read, write: if true;
+      allow read, write: if isAuthorizedUser();
     }
     match /available_roles/{document=**} {
-      allow read, write: if true;
+      allow read, write: if isAuthorizedUser();
     }
 
     // ============================================
     // TIMELINE - Événements de la timeline
     // ============================================
     match /timeline/{eventId} {
-      allow read, write: if true;  // Ouvert en dev
+      allow read, write: if isAuthorizedUser();
     }
 
     // ============================================
     // ECOSYSTEMS - Écosystèmes
     // ============================================
     match /ecosystems/{document=**} {
-      allow read, write: if true;  // Ouvert en dev
+      allow read, write: if isAuthorizedUser();
     }
 
     // ============================================
     // AUDIT LOGS - Logs des actions
     // ============================================
     match /audit_logs/{logId} {
-      allow read, write: if true;
+      allow read, write: if isAuthorizedUser();
     }
     match /activity_logs/{logId} {
-      allow read, write: if true;
+      allow read, write: if isAuthorizedUser();
     }
 
     // ============================================
     // CONFIG & SETTINGS - Configuration de l'application
     // ============================================
     match /config/{document=**} {
-      allow read, write: if true;  // Ouvert en dev
+      allow read, write: if isAuthorizedUser();
     }
     match /settings/{document=**} {
-      allow read, write: if true;  // Ouvert en dev
+      allow read, write: if isAuthorizedUser();
     }
 
     // ============================================
     // QUICK-RESPONSE - Historique des décisions
     // ============================================
     match /quickResponseHistory/{decisionId} {
-      allow read, write: if true;  // Ouvert en dev
+      allow read, write: if isAuthorizedUser();
     }
 
     // ============================================
     // REGTOOLS HISTORY - Historique des rapprochements
     // ============================================
     match /regtoolsHistory/{document=**} {
-      allow read, write: if true;
+      allow read, write: if isAuthorizedUser();
     }
 
     // ============================================
     // REGTOOLS ANNUAL REPORTS - Clôtures & moyennes annuelles figées
     // ============================================
     match /regtoolsAnnualReports/{document=**} {
-      allow read, write: if true;
+      allow read, write: if isAuthorizedUser();
     }
 
     // ============================================
     // REGTOOLS LATEST - Dernier fichier RegTools pour cross-filtrage CNLCT
     // ============================================
     match /regtoolsLatest/{document=**} {
-      allow read, write: if true;
+      allow read, write: if isAuthorizedUser();
     }
 
     // ============================================
     // REGTOOLS & COMPLIANCE SETTINGS - Surcharges agences & validations multi-ID
     // ============================================
     match /regtoolsSettings/{document=**} {
-      allow read, write: if true;
+      allow read, write: if isAuthorizedUser();
     }
     match /complianceSettings/{document=**} {
-      allow read, write: if true;
+      allow read, write: if isAuthorizedUser();
     }
 
     // ============================================
     // CONTROLE ET SUIVI - Checklists de contrôle
     // ============================================
     match /controleSuivi/{document=**} {
-      allow read, write: if true;
+      allow read, write: if isAuthorizedUser();
     }
     // ============================================
     // RISK FACTOR LOGS - Journal des mises à jour de la matrice des risques
     // ============================================
     match /riskFactorLogs/{logId} {
-      allow read, write: if true;  // Collaboratif — tous les utilisateurs authentifiés
+      allow read, write: if isAuthorizedUser();
     }
     // ============================================
     // MATRIX CONFIG - Facteurs KYC collaboratifs
     // ============================================
     match /matrixConfig/{document=**} {
-      allow read, write: if true;  // Collaboratif — synchronisé pour tous les utilisateurs
+      allow read, write: if isAuthorizedUser();
     }
     // ============================================
     // COMPLIANCE MEMOS - Mémos d'équipe et notes
     // ============================================
     match /compliance_memos/{memoId} {
-      allow read, write: if true;  // Synchronisé pour l'ensemble des membres de l'équipe
+      allow read, write: if isAuthorizedUser();
     }
     // ============================================
     // CAHIER DE RECETTE - Tests et anomalies RegTools
     // ============================================
     match /cahier_recette/{document=**} {
-      allow read, write: if true;  // Synchronisé pour l'ensemble de l'équipe
+      allow read, write: if isAuthorizedUser();
     }
     // ============================================
     // REGULATORY WATCH REGISTER - Registre de veille réglementaire
     // ============================================
     match /regulatoryWatchRegister/{document=**} {
-      allow read, write: if true;  // Synchronisé pour l'ensemble de l'équipe
+      allow read, write: if isAuthorizedUser();
     }
     // ============================================
     // DEVICE AUTHORIZATIONS - Sécurité et jumelage d'appareils
     // ============================================
     match /device_authorizations/{requestId} {
-      allow read, write: if true;
+      allow read, write: if isAuthorizedUser();
     }
     match /trusted_devices/{document=**} {
-      allow read, write: if true;
+      allow read, write: if isAuthorizedUser();
     }
   }
 }

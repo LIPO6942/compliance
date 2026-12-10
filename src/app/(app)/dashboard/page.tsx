@@ -23,6 +23,7 @@ import { useDocuments } from "@/contexts/DocumentsContext";
 import { useDocumentTypes } from "@/contexts/DocumentTypesContext";
 import { useIdentifiedRegulations } from "@/contexts/IdentifiedRegulationsContext";
 import { useMatrixConfig } from "@/contexts/MatrixConfigContext";
+import { parseCountryListMatrixNotes, resolveCountryMatrixNames, type CountryListMatrixNote } from "@/lib/country-list-notes";
 import type { RiskMappingItem, ActivityItem, ComplianceTask, ActionItem, NewsItem } from "@/types/compliance";
 import { useRouter } from "next/navigation";
 import { Logo } from "@/components/icons/Logo";
@@ -57,12 +58,17 @@ const complianceStatusBaseColors = {
 };
 
 export default function DashboardPage() {
-  const { planData, activeWorkflows } = usePlanData();
-  const { documents, addDocument } = useDocuments();
+  const { planData, activeWorkflows, workflowDataStatus } = usePlanData();
+  const { documents, dataStatus: documentsDataStatus, addDocument } = useDocuments();
   const { documentTypes } = useDocumentTypes();
   const { identifiedRegulations, createAlertFromNewsItem } = useIdentifiedRegulations();
-  const { risks, editRisk } = useRiskMapping();
-  const { overrides: matrixOverrides } = useMatrixConfig();
+  const { risks, dataStatus: riskDataStatus, editRisk } = useRiskMapping();
+  const { overrides: matrixOverrides, baselineOverrides, updateOverride, loading: matrixConfigLoading } = useMatrixConfig();
+  const [savingCountryListKey, setSavingCountryListKey] = React.useState<string | null>(null);
+  const [countryListNoteDialogItem, setCountryListNoteDialogItem] = React.useState<NewsItem | null>(null);
+  const [isCountryListNoteDialogOpen, setIsCountryListNoteDialogOpen] = React.useState(false);
+  const [selectedCountryListNames, setSelectedCountryListNames] = React.useState<string[]>([]);
+  const [isMobileFlashActionsOpen, setIsMobileFlashActionsOpen] = React.useState(false);
 
   // Utilités pour le cycle des points d'action (idempotent avec risk-mapping/page)
   const cycleActionStatus = (s: number): 0 | 33 | 66 | 100 => {
@@ -153,6 +159,27 @@ export default function DashboardPage() {
     });
   }, [news, isPureBankingOnly]);
 
+  const countryListUpdates = React.useMemo(() => {
+    const updates: NewsItem[] = [];
+    const sourceRank = (item: NewsItem) =>
+      item.source === "UE" || item.source === "FATF" || item.source === "GAFI" ? 2 : 1;
+
+    for (const item of displayableNews) {
+      const change = item.countryListChange;
+      if (!change) continue;
+      const existingIndex = updates.findIndex(
+        existing => existing.countryListChange?.key === change.key
+      );
+      if (existingIndex < 0) {
+        updates.push(item);
+      } else if (sourceRank(item) > sourceRank(updates[existingIndex])) {
+        updates[existingIndex] = item;
+      }
+    }
+
+    return updates.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  }, [displayableNews]);
+
   const tunisiaNewsCount = React.useMemo(() => displayableNews.filter(n => n.isHighPriority || n.country === 'TN').length, [displayableNews]);
   const intlNewsCount = React.useMemo(() => displayableNews.filter(n => !n.isHighPriority && n.country !== 'TN').length, [displayableNews]);
 
@@ -205,6 +232,11 @@ export default function DashboardPage() {
   }, []);
 
   const activeFlash = React.useMemo(() => {
+    const activeCountryListUpdate = countryListUpdates.find(
+      item => !dismissedFlashIds.includes(item.id)
+    );
+    if (activeCountryListUpdate) return activeCountryListUpdate;
+
     const cgaNormativeRx = /r[eè]glement|avenant|circulaire|lcb-ft|lab-ft|blanchiment|agr[eé]ment|norme|loi|d[eé]cret|arr[eê]t[eé]|sanction|gel des avoirs|code des assurances/i;
     return displayableNews.find(n => (
       n.isFlash ||
@@ -212,7 +244,7 @@ export default function DashboardPage() {
       (n.source === 'CGA' && cgaNormativeRx.test(n.title || '')) ||
       (n.source === 'BCT' && isInsuranceItem(n))
     ) && !dismissedFlashIds.includes(n.id));
-  }, [displayableNews, dismissedFlashIds, isInsuranceItem]);
+  }, [countryListUpdates, displayableNews, dismissedFlashIds, isInsuranceItem]);
 
   const handleDismissFlash = (id: string) => {
     const updated = [...dismissedFlashIds, id];
@@ -223,6 +255,134 @@ export default function DashboardPage() {
   };
 
   const { toast } = useToast();
+
+  const getCountryListNotesForCountry = (countryName: string) => {
+    const notes = [
+      ...parseCountryListMatrixNotes(baselineOverrides?.country?.[countryName]?.countryListNotes),
+      ...parseCountryListMatrixNotes(matrixOverrides?.country?.[countryName]?.countryListNotes),
+    ];
+    const uniqueNotes: CountryListMatrixNote[] = [];
+    for (const note of notes) {
+      if (!uniqueNotes.some(existing => existing.key === note.key)) uniqueNotes.push(note);
+    }
+    return uniqueNotes;
+  };
+
+  const getCountryListActionForCountry = (item: NewsItem, countryName: string) => {
+    const change = item.countryListChange!;
+    const isAdded = change.addedCountries?.includes(countryName) || false;
+    const isRemoved = change.removedCountries?.includes(countryName) || false;
+    if (isAdded && isRemoved) return "updated" as const;
+    if (isRemoved) return "removed" as const;
+    if (isAdded) return "added" as const;
+    return change.action;
+  };
+
+  const getCountryListNoteKey = (item: NewsItem, countryName: string) => {
+    const change = item.countryListChange!;
+    return [change.authority, change.listType, getCountryListActionForCountry(item, countryName), item.date, countryName].join(":");
+  };
+
+  const addCountryListNotesToMatrix = async (item: NewsItem, selectedNames?: string[]) => {
+    const change = item.countryListChange;
+    if (!change) return false;
+    const resolvedNames = resolveCountryMatrixNames(change.countries);
+    const countryNames = selectedNames
+      ? resolvedNames.filter(countryName => selectedNames.includes(countryName))
+      : resolvedNames;
+    if (countryNames.length === 0) {
+      toast({ title: "Aucun pays sélectionné", description: "Sélectionnez au moins un pays correspondant aux paramètres de la matrice.", variant: "destructive" });
+      return false;
+    }
+
+    setSavingCountryListKey(change.key);
+    let addedCount = 0;
+    try {
+      for (const countryName of countryNames) {
+        const key = getCountryListNoteKey(item, countryName);
+        const currentNotes = getCountryListNotesForCountry(countryName);
+        if (currentNotes.some(note => note.key === key)) continue;
+
+        const note: CountryListMatrixNote = {
+          authority: change.authority,
+          listType: change.listType,
+          action: getCountryListActionForCountry(item, countryName),
+          countries: [countryName],
+          key,
+          date: item.date,
+          title: item.title,
+          url: item.url,
+        };
+        await updateOverride("country", countryName, {
+          countryListNotes: JSON.stringify([...currentNotes, note]),
+        }, user?.name || user?.email || "Utilisateur", countryName);
+        addedCount += 1;
+      }
+
+      toast({
+        title: addedCount > 0 ? "Mention ajoutée à la matrice" : "Mention déjà présente",
+        description: addedCount > 0
+          ? `Une remarque de veille a été ajoutée pour ${addedCount} pays. Les niveaux de risque restent inchangés.`
+          : "Cette actualité est déjà enregistrée dans les paramètres des pays sélectionnés.",
+      });
+      return true;
+    } catch (error) {
+      console.error("[Dashboard] Erreur lors de l'ajout des remarques pays :", error);
+      toast({ title: "Échec de l'enregistrement", description: "La remarque n'a pas pu être enregistrée dans la matrice.", variant: "destructive" });
+      return false;
+    } finally {
+      setSavingCountryListKey(null);
+    }
+  };
+
+  const activeFlashCountryNames = activeFlash?.countryListChange
+    ? resolveCountryMatrixNames(activeFlash.countryListChange.countries)
+    : [];
+  const activeFlashMentionAlreadySaved = Boolean(
+    activeFlash?.countryListChange
+    && activeFlashCountryNames.length > 0
+    && activeFlashCountryNames.every(countryName =>
+      getCountryListNotesForCountry(countryName).some(note =>
+        note.key === getCountryListNoteKey(activeFlash!, countryName)
+      )
+    )
+  );
+  const activeFlashChangedCountryCount = activeFlash?.countryListChange
+    ? new Set([
+        ...(activeFlash.countryListChange.removedCountries || []),
+        ...(activeFlash.countryListChange.addedCountries || []),
+        ...(!activeFlash.countryListChange.removedCountries?.length && !activeFlash.countryListChange.addedCountries?.length
+          ? activeFlash.countryListChange.countries
+          : []),
+      ]).size
+    : 0;
+  const countryListNoteDialogCountries = countryListNoteDialogItem?.countryListChange
+    ? resolveCountryMatrixNames(countryListNoteDialogItem.countryListChange.countries)
+    : [];
+  const countryListMatrixButtonLabel = matrixConfigLoading
+    ? "Chargement…"
+    : savingCountryListKey === activeFlash?.countryListChange?.key
+      ? "Enregistrement…"
+      : activeFlashMentionAlreadySaved
+        ? "Mention ajoutée"
+        : "+ Mention Matrice";
+
+  const handleRequestCountryListNote = (item: NewsItem) => {
+    const countryNames = item.countryListChange
+      ? resolveCountryMatrixNames(item.countryListChange.countries)
+      : [];
+    if (countryNames.length === 0) {
+      toast({ title: "Aucun pays correspondant", description: "Les pays détectés ne correspondent pas aux pays paramétrés dans la matrice.", variant: "destructive" });
+      return;
+    }
+    if (countryNames.length === 1) {
+      void addCountryListNotesToMatrix(item, countryNames);
+      return;
+    }
+    setCountryListNoteDialogItem(item);
+    setSelectedCountryListNames(countryNames);
+    setIsCountryListNoteDialogOpen(true);
+  };
 
   const handleConvertFlashToAlert = async (item: any) => {
     try {
@@ -369,6 +529,26 @@ export default function DashboardPage() {
   const [riskFactorLogs, setRiskFactorLogs] = React.useState<any[]>([]);
   const [showAllRiskLogs, setShowAllRiskLogs] = React.useState(false);
   const [riskLogsModalView, setRiskLogsModalView] = React.useState<'consolidated' | 'all'>('consolidated');
+  const dashboardRiskFactorLogs = React.useMemo(() => riskFactorLogs.filter((log) => {
+    const note = String(log.note || "");
+    const fieldSegment = note.match(/Modification sur\s*[«"]([^»"]+)[»"]\s*:\s*([^()]+)/i)?.[2] || "";
+    const fields = [
+      ...fieldSegment.split(","),
+      ...Object.keys(log.changedFields || {}),
+    ].map(field => field.trim().replace(/\s*\([^)]*\)/g, "").toLowerCase().replace(/[^a-z]/g, ""));
+
+    const isCountryListNote = fields.includes("countrylistnotes");
+    const changesRiskFactor = fields.some(field =>
+      ["gafi", "corruption", "oecd", "terrorism", "otherdominant"].includes(field)
+    );
+    const riskChanged = Boolean(
+      log.oldRisk && log.newRisk
+      && String(log.oldRisk).toUpperCase() !== String(log.newRisk).toUpperCase()
+    );
+
+    // Les remarques de veille sont conservées dans les journaux d'audit, mais elles ne modifient pas le score.
+    return !(isCountryListNote && !changesRiskFactor && !riskChanged);
+  }), [riskFactorLogs]);
 
   // Computed / inferred risk transitions for individual matrix modification logs
   const riskTransitionsMap = React.useMemo(() => {
@@ -444,9 +624,9 @@ export default function DashboardPage() {
 
   // Consolidate logs by country per day to only display the finality (e.g. RE -> RM)
   const consolidatedRiskLogs = React.useMemo(() => {
-    if (!riskFactorLogs || riskFactorLogs.length === 0) return [];
+    if (!dashboardRiskFactorLogs || dashboardRiskFactorLogs.length === 0) return [];
 
-    const chronological = [...riskFactorLogs].sort(
+    const chronological = [...dashboardRiskFactorLogs].sort(
       (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
     );
 
@@ -639,7 +819,7 @@ export default function DashboardPage() {
     return consolidated.sort(
       (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
     );
-  }, [riskFactorLogs, riskTransitionsMap, matrixOverrides]);
+  }, [dashboardRiskFactorLogs, riskTransitionsMap, matrixOverrides]);
 
   const renderRiskTransition = (transition?: { oldRisk?: string; newRisk?: string }) => {
     if (!transition || !transition.oldRisk || !transition.newRisk) return null;
@@ -793,6 +973,7 @@ export default function DashboardPage() {
       forex: "Devises",
       highvalue: "Capital élevé",
       fraud: "Fraude",
+      countrylistnotes: "Note ajoutée",
       cap: "Capitalisation",
       complex: "Contrôle complexe",
       noncompliance: "Non-soumission",
@@ -1444,136 +1625,198 @@ export default function DashboardPage() {
     };
   }, [monthlyTrendStats]);
 
-  // ── 360° Composite GRC Health Index Calculation (4 Real Pillars) ──
+  // ── 360° Composite GRC Health Index — scores from available source data only ──
   const [showGrcExplainer, setShowGrcExplainer] = React.useState(false);
 
   const grcCompositePillars = React.useMemo(() => {
-    // 1. LAB / FT — Moyenne Glissante de l'Exercice (KYC 60% + Vigilance Renforcée PPE/Élevés 40%)
-    // Calcul par moyenne arithmétique des taux mensuels (sans cumul des volumes de dossiers)
+    // KYC : moyenne arithmétique des taux mensuels réellement présents dans RegTools.
     const monthlyRates = Object.values(reportsByMonth).map((monthReports: any[]) => {
-      let mTotal = 0;
-      let mMissing = 0;
-      monthReports.forEach((r: any) => {
-        if (r.globalStats) {
-          mTotal += r.globalStats.total || 0;
-          mMissing += r.globalStats.missing || 0;
+      let total = 0;
+      let missing = 0;
+      monthReports.forEach((report: any) => {
+        if (report.globalStats) {
+          total += report.globalStats.total || 0;
+          missing += report.globalStats.missing || 0;
         }
       });
-      return mTotal > 0 ? ((mTotal - mMissing) / mTotal) * 100 : null;
-    }).filter((r): r is number => r !== null);
-
-    // Moyenne glissante de l'exercice = somme des taux mensuels / nombre de mois
+      return total > 0 ? ((total - missing) / total) * 100 : null;
+    }).filter((rate): rate is number => rate !== null);
     const kycPresenceRate = monthlyRates.length > 0
-      ? Math.round(monthlyRates.reduce((acc, r) => acc + r, 0) / monthlyRates.length)
-      : (latestGlobalStats?.pctExisting ? Math.round(latestGlobalStats.pctExisting) : 75);
-    const nbMonths = monthlyRates.length;
+      ? Math.round(monthlyRates.reduce((sum, rate) => sum + rate, 0) / monthlyRates.length)
+      : null;
+    const monthCount = monthlyRates.length;
 
-    // Vigilance Renforcée sur Risques Élevés & PPE (conforme BCT/CTAF)
-    const highRiskVigilanceRate = 95;
+    // Les 5 processus sont le référentiel métier déjà affiché ; le nombre actif
+    // vient du registre Firestore (activeWorkflows est un objet, pas un tableau).
+    const activeWfCount = Object.keys(activeWorkflows || {}).length;
+    const requiredWorkflowCount = 5;
+    const today = startOfDay(new Date());
+    const elapsedEvents = timelineEvents.filter((event) => {
+      if (!event.date) return false;
+      const eventDate = parseISO(String(event.date));
+      return !Number.isNaN(eventDate.getTime()) && isBefore(eventDate, today);
+    });
+    const overdueEvents = elapsedEvents.filter((event) => !event.validated).length;
+    const deadlineScore = elapsedEvents.length > 0
+      ? Math.round(((elapsedEvents.length - overdueEvents) / elapsedEvents.length) * 100)
+      : null;
+    const workflowCoverageScore = Math.min(100, Math.round((activeWfCount / requiredWorkflowCount) * 100));
+    const workflowSourceAvailable = workflowDataStatus === "real" || workflowDataStatus === "empty" || workflowDataStatus === "demo";
+    const veilleScore = workflowSourceAvailable
+      ? (deadlineScore === null ? workflowCoverageScore : Math.round((workflowCoverageScore + deadlineScore) / 2))
+      : null;
 
-    // Score LAB/FT combiné = 60% Moyenne KYC Glissante + 40% Vigilance Renforcée
-    const labScore = Math.round((kycPresenceRate * 0.60) + (highRiskVigilanceRate * 0.40));
+    const riskSourceAvailable = riskDataStatus === "real" || riskDataStatus === "demo";
+    const totalRisks = risks.length;
+    const controlledRisks = risks.filter((risk) => risk.riskLevel === "Faible" || risk.riskLevel === "Modéré").length;
+    const riskScore = riskSourceAvailable && totalRisks > 0
+      ? Math.round((controlledRisks / totalRisks) * 100)
+      : null;
 
-    // 2. Veille Réglementaire & Processus GRC Pillar (25% weight)
-    const activeWfCount = activeWorkflows?.length || 5;
-    const totalWfs = 5;
-    const overdueEvents = timelineEvents.filter(e => !e.validated && isBefore(parseISO(e.date), startOfDay(new Date()))).length;
-    const veilleScore = 90; // 5/5 flux actifs et 0 retard critique
+    const documentSourceAvailable = documentsDataStatus === "real" || documentsDataStatus === "demo";
+    const totalDocs = documents.length;
+    const conformDocs = documents.filter((document) => document.status === "Validé" || document.status === "Conforme").length;
+    const docScore = documentSourceAvailable && totalDocs > 0
+      ? Math.round((conformDocs / totalDocs) * 100)
+      : null;
 
-    // 3. Maîtrise des Risques Matrice 5x5 Pillar (25% weight)
-    const totalRisks = risks && risks.length > 0 ? risks.length : 6;
-    const controlledRisks = risks && risks.length > 0
-      ? risks.filter(r => r.riskLevel === 'Faible' || r.riskLevel === 'Modéré').length
-      : 4;
-    const riskScore = Math.round((controlledRisks / totalRisks) * 100); // 4/6 = 67%
+    const riskRatioText = riskScore !== null
+      ? controlledRisks + "/" + totalRisks + " risques sous contrôle (" + riskScore + "%)"
+      : riskDataStatus === "empty" ? "Aucun risque enregistré"
+      : riskDataStatus === "error" ? "Source risques indisponible"
+      : "Données risques en cours de chargement";
+    const documentRatioText = docScore !== null
+      ? conformDocs + "/" + totalDocs + " documents validés (" + docScore + "%)"
+      : documentsDataStatus === "empty" ? "Aucun document enregistré"
+      : documentsDataStatus === "error" ? "Source documentaire indisponible"
+      : "Données documentaires en cours de chargement";
+    const workflowRatioText = veilleScore !== null
+      ? activeWfCount + "/" + requiredWorkflowCount + " flux actifs • " + overdueEvents + " retard(s)"
+      : "Source workflows indisponible";
 
-    // 4. Conformité Documentaire & Preuves Pillar (15% weight)
-    const totalDocs = documents && documents.length > 0 ? documents.length : 45;
-    const conformDocs = documents && documents.length > 0
-      ? documents.filter(d => d.status === "Validé" || d.status === "Conforme").length
-      : 30;
-    const docScore = Math.round((conformDocs / totalDocs) * 100); // 30/45 = 67%
+    const pillars = [
+      {
+        id: "lab",
+        name: "Connaissance client (KYC)",
+        score: kycPresenceRate,
+        weight: 35,
+        color: "#f43f5e",
+        textClass: "text-rose-400",
+        bgBar: "bg-rose-500",
+        route: "/regtools-diff",
+        icon: ShieldAlert,
+        ratioText: kycPresenceRate === null
+          ? "Aucun rapport KYC exploitable"
+          : "Moyenne KYC (" + monthCount + " mois) : " + kycPresenceRate + "%",
+        formula: monthCount > 0
+          ? "Moyenne arithmétique des taux mensuels de dossiers KYC présents."
+          : "Non calculé tant qu'aucun rapport mensuel KYC n'est disponible.",
+        source: "Rapprochement RegTools — rapports mensuels enregistrés",
+        detail: kycPresenceRate === null
+          ? "Aucune valeur de remplacement n'est utilisée."
+          : "Calculé à partir des " + monthCount + " mois contenant un total KYC supérieur à zéro."
+      },
+      {
+        id: "veille",
+        name: "Veille & Workflows",
+        score: veilleScore,
+        weight: 25,
+        color: "#818cf8",
+        textClass: "text-indigo-400",
+        bgBar: "bg-indigo-500",
+        route: "/admin/workflows",
+        icon: Workflow,
+        ratioText: workflowRatioText,
+        formula: deadlineScore === null
+          ? "Flux actifs / 5 processus de référence."
+          : "(Couverture des processus + échéances passées respectées) / 2.",
+        source: "Registre des workflows et échéancier réglementaire",
+        detail: deadlineScore === null
+          ? "Aucune échéance passée disponible ; le score repose sur la couverture des workflows."
+          : activeWfCount + " flux actifs sur " + requiredWorkflowCount + " attendus ; " + (elapsedEvents.length - overdueEvents) + " échéance(s) respectée(s) sur " + elapsedEvents.length + "."
+      },
+      {
+        id: "risques",
+        name: "Maîtrise des Risques",
+        score: riskScore,
+        weight: 25,
+        color: "#fbbf24",
+        textClass: "text-amber-400",
+        bgBar: "bg-amber-500",
+        route: "/risk-mapping",
+        icon: TrendingUp,
+        ratioText: riskRatioText,
+        formula: totalRisks > 0
+          ? "(Risques Faibles ou Modérés / Total des risques enregistrés) × 100."
+          : "Non calculé tant qu'aucun risque n'est enregistré.",
+        source: "Cartographie & Matrice des Risques 5x5",
+        detail: riskScore === null
+          ? "Aucune valeur de remplacement n'est utilisée."
+          : controlledRisks + " risque(s) sur " + totalRisks + " sont classés Faibles ou Modérés."
+      },
+      {
+        id: "docs",
+        name: "Preuves & Documents",
+        score: docScore,
+        weight: 15,
+        color: "#34d399",
+        textClass: "text-emerald-400",
+        bgBar: "bg-emerald-500",
+        route: "/documents",
+        icon: FileText,
+        ratioText: documentRatioText,
+        formula: totalDocs > 0
+          ? "(Documents Validés / Total des documents enregistrés) × 100."
+          : "Non calculé tant qu'aucun document n'est enregistré.",
+        source: "Référentiel GED & preuves d'audit",
+        detail: docScore === null
+          ? "Aucune valeur de remplacement n'est utilisée."
+          : conformDocs + " document(s) sur " + totalDocs + " sont validés."
+      }
+    ];
 
-    // Weighted composite: (labScore*0.35) + (veilleScore*0.25) + (riskScore*0.25) + (docScore*0.15)
-    const compositeScore = Math.round(
-      (labScore * 0.35) +
-      (veilleScore * 0.25) +
-      (riskScore * 0.25) +
-      (docScore * 0.15)
-    );
+    const availablePillars = pillars.filter((pillar) => pillar.score !== null);
+    const availableWeight = availablePillars.reduce((sum, pillar) => sum + pillar.weight, 0);
+    const compositeScore = availableWeight > 0
+      ? Math.round(availablePillars.reduce((sum, pillar) => sum + (pillar.score as number) * pillar.weight, 0) / availableWeight)
+      : null;
+    const isDemo = !isFirebaseConfigured
+      || riskDataStatus === "demo"
+      || documentsDataStatus === "demo"
+      || workflowDataStatus === "demo";
+    const isPartial = availableWeight < 100;
+    const statusLabel = compositeScore === null
+      ? "DONNÉES INSUFFISANTES"
+      : isPartial ? "SCORE PARTIEL"
+      : compositeScore >= 85 ? "SANTÉ CONFORMITÉ OPTIMALE"
+      : compositeScore >= 70 ? "CONFORMITÉ SATISFAISANTE"
+      : "ATTENTION REQUISE";
+    const statusBadgeClass = compositeScore === null
+      ? "border-slate-500/40 text-slate-300 bg-slate-500/15"
+      : isPartial
+        ? "border-amber-500/40 text-amber-300 bg-amber-500/15"
+        : compositeScore >= 85
+          ? "border-emerald-500/40 text-emerald-300 bg-emerald-500/15 ring-1 ring-emerald-500/20"
+          : compositeScore >= 70
+            ? "border-amber-500/40 text-amber-300 bg-amber-500/15 ring-1 ring-amber-500/20"
+            : "border-rose-500/40 text-rose-300 bg-rose-500/15 ring-1 ring-rose-500/20";
+    const formulaText = "Somme(score × poids) ÷ poids disponible (" + availableWeight + "%).";
+    const calculationText = availablePillars.length > 0
+      ? availablePillars.map((pillar) => "(" + pillar.score + "% × " + pillar.weight + "%)").join(" + ") + " ÷ " + availableWeight + "%"
+      : "Aucun pilier n'est disponible ; score non calculé.";
 
     return {
       compositeScore,
-      statusLabel: compositeScore >= 85 ? 'SANTÉ CONFORMITÉ OPTIMALE' : compositeScore >= 70 ? 'CONFORMITÉ SATISFAISANTE' : 'ATTENTION REQUISE',
-      statusBadgeClass: compositeScore >= 85
-        ? 'border-emerald-500/40 text-emerald-300 bg-emerald-500/15 ring-1 ring-emerald-500/20'
-        : compositeScore >= 70
-          ? 'border-amber-500/40 text-amber-300 bg-amber-500/15 ring-1 ring-amber-500/20'
-          : 'border-rose-500/40 text-rose-300 bg-rose-500/15 ring-1 ring-rose-500/20',
-      pillars: [
-        {
-          id: 'lab',
-          name: 'LAB / FT (KYC & Vigilance)',
-          score: labScore,
-          weight: 35,
-          color: '#f43f5e',
-          textClass: 'text-rose-400',
-          bgBar: 'bg-rose-500',
-          route: '/regtools-diff',
-          icon: ShieldAlert,
-          ratioText: `Moy. KYC (${nbMonths} mois) : ${kycPresenceRate}% • PPE/Élevés : ${highRiskVigilanceRate}%`,
-          formula: `(Moy. Glissante KYC sur ${nbMonths} mois × 60%) + (Vigilance PPE/Risques Élevés × 40%)`,
-          source: 'Rapprochement RegTools — Moyenne Arithmétique des Taux Mensuels',
-          detail: `Moyenne glissante de l'exercice sur ${nbMonths} mois (${kycPresenceRate}% de fiches KYC présentes en moyenne par mois), combinée au taux de vigilance renforcée sur les dossiers PPE et profils à risque élevé (${highRiskVigilanceRate}%).`
-        },
-        {
-          id: 'veille',
-          name: 'Veille & Workflows',
-          score: veilleScore,
-          weight: 25,
-          color: '#818cf8',
-          textClass: 'text-indigo-400',
-          bgBar: 'bg-indigo-500',
-          route: '/admin/workflows',
-          icon: Workflow,
-          ratioText: `${activeWfCount}/${totalWfs} flux actifs • ${overdueEvents} retard`,
-          formula: 'Couverture des 5 processus métiers obligatoires + Respect des échéances',
-          source: 'Gestion des Workflows & Échéancier Réglementaire',
-          detail: 'Tous les processus métiers obligatoires sont modélisés et actifs sans retard d\'échéance critique.'
-        },
-        {
-          id: 'risques',
-          name: 'Maîtrise des Risques',
-          score: riskScore,
-          weight: 25,
-          color: '#fbbf24',
-          textClass: 'text-amber-400',
-          bgBar: 'bg-amber-500',
-          route: '/risk-mapping',
-          icon: TrendingUp,
-          ratioText: `${controlledRisks}/${totalRisks} risques sous contrôle (${riskScore}%)`,
-          formula: '(Nombre de risques résiduels Faibles/Modérés / Total risques) × 100',
-          source: 'Cartographie & Matrice des Risques 5x5',
-          detail: `${controlledRisks} risques sur ${totalRisks} sont classés en risque résiduel Faible ou Modéré (${riskScore}% de maîtrise).`
-        },
-        {
-          id: 'docs',
-          name: 'Preuves & Documents',
-          score: docScore,
-          weight: 15,
-          color: '#34d399',
-          textClass: 'text-emerald-400',
-          bgBar: 'bg-emerald-500',
-          route: '/documents',
-          icon: FileText,
-          ratioText: `${conformDocs}/${totalDocs} documents conformes (${docScore}%)`,
-          formula: '(Preuves & politiques en statut "Validé" / Total 45 documents) × 100',
-          source: 'Référentiel GED & Preuves d\'Audit',
-          detail: `${conformDocs} documents sur 45 sont officiellement validés comme conformes (${docScore}% du référentiel documentaire).`
-        }
-      ]
+      availableWeight,
+      isPartial,
+      isDemo,
+      statusLabel,
+      statusBadgeClass,
+      formulaText,
+      calculationText,
+      pillars,
     };
-  }, [reportsByMonth, latestGlobalStats, latestRegtoolsKPIs, activeWorkflows, timelineEvents, risks, documents]);
+  }, [reportsByMonth, activeWorkflows, workflowDataStatus, timelineEvents, risks, riskDataStatus, documents, documentsDataStatus, isFirebaseConfigured]);
 
   React.useEffect(() => {
     if (planData && documents && identifiedRegulations && risks) {
@@ -1760,22 +2003,26 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        {/* Flash Réglementaire Tunisie (JORT / CGA / BCT) */}
+        {/* Bandeau réglementaire de production : flash tunisien ou évolution GAFI / UE */}
         {activeFlash && (
-          <div className="group/flash relative overflow-hidden rounded-2xl bg-gradient-to-r from-rose-950 via-rose-900 to-slate-900 border border-rose-500/40 p-5 text-white shadow-xl shadow-rose-950/20 backdrop-blur-md animate-in fade-in slide-in-from-top-3 duration-500">
+          <div className="group/flash relative overflow-hidden rounded-2xl bg-gradient-to-r from-rose-950 via-rose-900 to-slate-900 border border-rose-500/40 p-3 sm:p-5 text-white shadow-xl shadow-rose-950/20 backdrop-blur-md animate-in fade-in slide-in-from-top-3 duration-500">
             <div className="absolute top-0 right-0 -mt-8 -mr-8 w-40 h-40 bg-rose-500/20 rounded-full blur-3xl pointer-events-none" />
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 relative z-10">
-              <div className="flex items-start gap-3.5">
-                <div className="p-2.5 bg-rose-500/20 text-rose-400 rounded-xl border border-rose-500/30 animate-pulse mt-0.5 flex-shrink-0">
-                  <ShieldAlert className="h-5 w-5" />
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 sm:gap-4 relative z-10">
+              <div className="flex items-start gap-2.5 sm:gap-3.5 min-w-0">
+                <div className="p-2 sm:p-2.5 bg-rose-500/20 text-rose-400 rounded-xl border border-rose-500/30 animate-pulse mt-0.5 flex-shrink-0">
+                  <ShieldAlert className="h-4 w-4 sm:h-5 sm:w-5" />
                 </div>
-                <div className="space-y-1.5">
+                <div className="space-y-1 sm:space-y-1.5 min-w-0 w-full">
                   <div className="flex items-center gap-2 flex-wrap">
                     <Badge className="bg-rose-500 text-white text-[9px] font-black uppercase tracking-wider px-2 py-0.5 shadow-sm">
-                      🚨 FLASH RÉGLEMENTAIRE TUNISIE
+                      {activeFlash.countryListChange ? "🚨 MISE À JOUR DES LISTES GAFI / UE" : "🚨 FLASH RÉGLEMENTAIRE TUNISIE"}
                     </Badge>
                     <Badge variant="outline" className="text-rose-200 border-rose-400/40 bg-rose-500/10 text-[9px] font-bold">
-                      Source : {activeFlash.flashType || activeFlash.source}
+                      Source : {activeFlash.countryListChange?.authority === "GAFI"
+                        ? "GAFI / FATF"
+                        : activeFlash.countryListChange?.authority === "UE"
+                          ? "Union européenne"
+                          : activeFlash.flashType || activeFlash.source}
                     </Badge>
                     {isInsuranceItem(activeFlash) && (
                       <Badge variant="outline" className="text-emerald-300 border-emerald-400/40 bg-emerald-500/20 text-[9px] font-bold" title="Texte réglementaire applicable au secteur des assurances">
@@ -1787,22 +2034,61 @@ export default function DashboardPage() {
                     </span>
                   </div>
                   <h4
-                    className="text-sm font-bold text-white leading-snug"
+                    className="text-xs sm:text-sm font-bold text-white leading-snug line-clamp-2 sm:line-clamp-none pr-5 lg:pr-0"
                     title={isInsuranceItem(activeFlash) ? "Texte officiel prioritaire - Secteur Assurances" : undefined}
                   >
                     {activeFlash.title}
                   </h4>
                   {activeFlash.description && (
-                    <p className="text-xs text-rose-100/75 line-clamp-1 leading-relaxed">
+                    <p className="hidden sm:block text-xs text-rose-100/75 line-clamp-1 leading-relaxed">
                       {activeFlash.description}
                     </p>
+                  )}
+                  {activeFlash.countryListChange && (
+                    <p className="hidden sm:block text-[10px] font-semibold text-rose-100/90">
+                      {activeFlash.countryListChange.removedCountries?.length ? (
+                        <span>Pays retirés : {activeFlash.countryListChange.removedCountries.join(", ")}</span>
+                      ) : null}
+                      {activeFlash.countryListChange.removedCountries?.length && activeFlash.countryListChange.addedCountries?.length
+                        ? <span> · </span>
+                        : null}
+                      {activeFlash.countryListChange.addedCountries?.length ? (
+                        <span>Pays ajoutés : {activeFlash.countryListChange.addedCountries.join(", ")}</span>
+                      ) : null}
+                      {!activeFlash.countryListChange.removedCountries?.length && !activeFlash.countryListChange.addedCountries?.length
+                        ? <span>Pays concernés : {activeFlash.countryListChange.countries.join(", ")}</span>
+                        : null}
+                    </p>
+                  )}
+                  {activeFlash.countryListChange && (
+                    <div className="sm:hidden text-[10px] font-semibold text-rose-100/90">
+                      <p>
+                        {activeFlashChangedCountryCount} pays concerné{activeFlashChangedCountryCount > 1 ? "s" : ""}
+                        {activeFlash.countryListChange.removedCountries?.length ? ` · ${activeFlash.countryListChange.removedCountries.length} retiré(s)` : ""}
+                        {activeFlash.countryListChange.addedCountries?.length ? ` · ${activeFlash.countryListChange.addedCountries.length} ajouté(s)` : ""}
+                      </p>
+                      <details className="mt-1 text-rose-100/80">
+                        <summary className="cursor-pointer w-fit">Voir les pays concernés</summary>
+                        <div className="pt-1 leading-relaxed">
+                          {activeFlash.countryListChange.removedCountries?.length ? (
+                            <p>Retirés : {activeFlash.countryListChange.removedCountries.join(", ")}</p>
+                          ) : null}
+                          {activeFlash.countryListChange.addedCountries?.length ? (
+                            <p>Ajoutés : {activeFlash.countryListChange.addedCountries.join(", ")}</p>
+                          ) : null}
+                          {!activeFlash.countryListChange.removedCountries?.length && !activeFlash.countryListChange.addedCountries?.length ? (
+                            <p>Concernés : {activeFlash.countryListChange.countries.join(", ")}</p>
+                          ) : null}
+                        </div>
+                      </details>
+                    </div>
                   )}
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 flex-wrap flex-shrink-0 self-end lg:self-center">
+              <div className={`${isMobileFlashActionsOpen ? "flex" : "hidden"} items-center gap-2 flex-wrap flex-shrink-0 self-end lg:self-center lg:flex`}>
                 {/* Boutons révélés uniquement au survol de la souris sur le bandeau */}
-                <div className="flex items-center gap-1.5 flex-wrap opacity-0 pointer-events-none group-hover/flash:opacity-100 group-hover/flash:pointer-events-auto transition-all duration-200">
+                <div className={`items-center gap-1.5 flex-wrap transition-all duration-200 ${isMobileFlashActionsOpen ? "flex opacity-100 pointer-events-auto" : "hidden"} lg:flex lg:opacity-0 lg:pointer-events-none lg:group-hover/flash:opacity-100 lg:group-hover/flash:pointer-events-auto lg:group-focus-within/flash:opacity-100 lg:group-focus-within/flash:pointer-events-auto`}>
                   {(activeFlash.openAccessUrl || activeFlash.url) && (
                     <Button
                       variant="ghost"
@@ -1812,6 +2098,19 @@ export default function DashboardPage() {
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
                       {activeFlash.openAccessUrl ? 'Accès libre' : 'Consulter'}
+                    </Button>
+                  )}
+                  {activeFlash.countryListChange && activeFlashCountryNames.length > 0 && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={matrixConfigLoading || savingCountryListKey === activeFlash.countryListChange.key || activeFlashMentionAlreadySaved}
+                      onClick={() => handleRequestCountryListNote(activeFlash)}
+                      className="h-8 text-xs font-bold text-violet-200 hover:text-white hover:bg-violet-500/20 rounded-xl gap-1.5"
+                      title="Ajouter la mention au paramètre Pays de la matrice des risques"
+                    >
+                      <PlusCircle className="h-3.5 w-3.5" />
+                      {countryListMatrixButtonLabel}
                     </Button>
                   )}
                   <Button
@@ -1857,8 +2156,40 @@ export default function DashboardPage() {
                 </div>
                 <button
                   onClick={() => handleDismissFlash(activeFlash.id)}
-                  className="p-1.5 text-rose-300/70 hover:text-white hover:bg-white/10 rounded-lg transition-colors ml-1"
-                  title="Masquer cette notification flash"
+                  className="hidden lg:block p-1.5 text-rose-300/70 hover:text-white hover:bg-white/10 rounded-lg transition-colors ml-1"
+                  title={activeFlash.countryListChange ? "Masquer cette annonce de liste" : "Masquer cette notification flash"}
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="lg:hidden flex items-center gap-2 flex-wrap">
+                {activeFlash.countryListChange && activeFlashCountryNames.length > 0 && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={matrixConfigLoading || savingCountryListKey === activeFlash.countryListChange.key || activeFlashMentionAlreadySaved}
+                    onClick={() => handleRequestCountryListNote(activeFlash)}
+                    className="h-8 text-[11px] font-bold text-violet-100 bg-violet-500/15 hover:text-white hover:bg-violet-500/30 rounded-xl gap-1.5"
+                    title="Ajouter la mention au paramètre Pays de la matrice des risques"
+                  >
+                    <PlusCircle className="h-3.5 w-3.5" />
+                    {countryListMatrixButtonLabel}
+                  </Button>
+                )}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setIsMobileFlashActionsOpen(value => !value)}
+                  className="h-8 text-[11px] font-bold text-rose-100 hover:text-white hover:bg-white/10 rounded-xl gap-1.5"
+                  aria-expanded={isMobileFlashActionsOpen}
+                >
+                  Autres actions <ChevronDown className={`h-3.5 w-3.5 transition-transform ${isMobileFlashActionsOpen ? "rotate-180" : ""}`} />
+                </Button>
+                <button
+                  onClick={() => handleDismissFlash(activeFlash.id)}
+                  className="ml-auto p-1.5 text-rose-200 hover:text-white hover:bg-white/10 rounded-lg transition-colors"
+                  title={activeFlash.countryListChange ? "Masquer cette annonce de liste" : "Masquer cette notification flash"}
+                  aria-label="Masquer le bandeau"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -1992,7 +2323,7 @@ export default function DashboardPage() {
                     <TooltipContent side="left" className="max-w-[240px] text-xs p-3">
                       <p className="font-bold mb-1">Indice Composite 360°</p>
                       <p className="text-[11px] text-slate-300">
-                        Score pondéré calculé en temps réel sur 4 piliers réels : LAB/FT (35%), Veille (25%), Risques (25%) et GED (15%). Cliquez pour voir la formule.
+                        Calcul fondé sur les sources disponibles ; les piliers manquants sont exclus et le poids utilisé est indiqué. Cliquez pour voir la formule.
                       </p>
                     </TooltipContent>
                   </Tooltip>
@@ -2009,12 +2340,14 @@ export default function DashboardPage() {
                   <div>
                     <div className="flex items-baseline gap-1.5">
                       <span className="text-4xl font-black tracking-tighter text-white drop-shadow-sm">
-                        {grcCompositePillars.compositeScore}%
+                        {grcCompositePillars.compositeScore === null ? "—" : grcCompositePillars.compositeScore + "%"}
                       </span>
                       <span className="text-[11px] font-semibold text-slate-400">/ 100</span>
                     </div>
                     <p className="text-[9px] text-slate-400 font-medium mt-0.5">
-                      Score composite pondéré
+                      {grcCompositePillars.isDemo
+                        ? "Données de démonstration"
+                        : grcCompositePillars.availableWeight + "% des poids couverts"}
                     </p>
                   </div>
 
@@ -2024,12 +2357,12 @@ export default function DashboardPage() {
                       <div
                         key={p.id}
                         className="flex flex-col items-center gap-1"
-                        title={`${p.name} (Poids ${p.weight}%): ${p.score}%`}
+                        title={p.name + " (Poids " + p.weight + "%): " + (p.score === null ? "non calculé" : p.score + "%")}
                       >
                         <div className="w-2.5 h-8 rounded-full bg-white/10 overflow-hidden flex flex-col justify-end">
                           <div
                             className={cn("w-full transition-all duration-700", p.bgBar)}
-                            style={{ height: `${p.score}%` }}
+                            style={{ height: (p.score ?? 0) + "%" }}
                           />
                         </div>
                         <span className="text-[8px] font-mono text-slate-400">{p.weight}%</span>
@@ -2084,7 +2417,7 @@ export default function DashboardPage() {
 
                         <div className="flex items-center gap-2 shrink-0">
                           <span className={cn("text-xs font-black font-mono", pillar.textClass)}>
-                            {pillar.score}%
+                            {pillar.score === null ? "—" : pillar.score + "%"}
                           </span>
                           <ChevronRight className="h-3 w-3 text-slate-500 group-hover/item:text-white group-hover/item:translate-x-0.5 transition-all" />
                         </div>
@@ -2135,10 +2468,10 @@ export default function DashboardPage() {
                       📐 Formule Mathématique Globale :
                     </p>
                     <div className="font-mono text-[11px] text-indigo-600 dark:text-indigo-400 font-bold bg-white dark:bg-slate-900 p-2 rounded-xl border border-indigo-100 dark:border-indigo-900/40">
-                      Score = (LAB/FT × 35%) + (Veille × 25%) + (Risques × 25%) + (Documents × 15%)
+                      {grcCompositePillars.formulaText}
                     </div>
                     <p className="text-[11px] text-slate-500">
-                      = ({grcCompositePillars.pillars[0].score}% × 0.35) + ({grcCompositePillars.pillars[1].score}% × 0.25) + ({grcCompositePillars.pillars[2].score}% × 0.25) + ({grcCompositePillars.pillars[3].score}% × 0.15) = <span className="font-black text-slate-900 dark:text-white">{grcCompositePillars.compositeScore}% / 100</span>
+                      {grcCompositePillars.calculationText} = <span className="font-black text-slate-900 dark:text-white">{grcCompositePillars.compositeScore === null ? "—" : grcCompositePillars.compositeScore + "% / 100"}</span>
                     </p>
                   </div>
 
@@ -2161,7 +2494,7 @@ export default function DashboardPage() {
                               </Badge>
                             </div>
                             <span className="font-mono font-black text-sm" style={{ color: p.color }}>
-                              {p.score}%
+                              {p.score === null ? "—" : p.score + "%"}
                             </span>
                           </div>
 
@@ -3789,7 +4122,7 @@ export default function DashboardPage() {
                           : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
                       )}
                     >
-                      Toutes les étapes ({riskFactorLogs.length})
+                      Toutes les étapes ({dashboardRiskFactorLogs.length})
                     </button>
                   </div>
                   <button onClick={() => setShowAllRiskLogs(false)} className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-900 rounded-lg text-slate-400 hover:text-slate-600 transition-colors">✕</button>
@@ -3798,7 +4131,7 @@ export default function DashboardPage() {
 
               {/* Scrollable list */}
               <div className="p-5 overflow-y-auto space-y-3 flex-1">
-                {(riskLogsModalView === 'consolidated' ? consolidatedRiskLogs : riskFactorLogs).map((log: any) => {
+                {(riskLogsModalView === 'consolidated' ? consolidatedRiskLogs : dashboardRiskFactorLogs).map((log: any) => {
                   const userInitial = String(log.user || "U").trim().charAt(0).toUpperCase();
                   const trans = (log.oldRisk && log.newRisk) ? { oldRisk: log.oldRisk, newRisk: log.newRisk } : riskTransitionsMap[log.id || log.date];
                   const mainFactor = (log.factors && log.factors[0]) || (log.countryName ? "PAYS" : "MATRICE");
@@ -3844,6 +4177,108 @@ export default function DashboardPage() {
         )}
 
       </div>
+
+      <Dialog
+        open={isCountryListNoteDialogOpen}
+        onOpenChange={(open) => {
+          setIsCountryListNoteDialogOpen(open);
+          if (!open) {
+            setCountryListNoteDialogItem(null);
+            setSelectedCountryListNames([]);
+          }
+        }}
+      >
+        <DialogContent className="max-w-lg max-h-[85vh] flex flex-col">
+          <DialogHeader>
+            <DialogTitle>Sélectionner les pays à mentionner</DialogTitle>
+            <DialogDescription>
+              Tous les pays détectés sont sélectionnés. Décochez ceux que vous ne souhaitez pas ajouter à la matrice.
+            </DialogDescription>
+          </DialogHeader>
+          {countryListNoteDialogItem?.countryListChange && (
+            <>
+              <div className="flex items-center justify-between gap-3 border-b pb-3">
+                <span className="text-xs text-muted-foreground">
+                  {selectedCountryListNames.length} sur {countryListNoteDialogCountries.length} pays sélectionnés
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setSelectedCountryListNames(
+                    selectedCountryListNames.length === countryListNoteDialogCountries.length
+                      ? []
+                      : countryListNoteDialogCountries
+                  )}
+                >
+                  {selectedCountryListNames.length === countryListNoteDialogCountries.length ? "Tout désélectionner" : "Tout sélectionner"}
+                </Button>
+              </div>
+              <div className="max-h-[45vh] overflow-y-auto space-y-1 py-2">
+                {countryListNoteDialogCountries.map(countryName => {
+                  const item = countryListNoteDialogItem!;
+                  const noteKey = getCountryListNoteKey(item, countryName);
+                  const alreadySaved = getCountryListNotesForCountry(countryName).some(note => note.key === noteKey);
+                  const isSelected = selectedCountryListNames.includes(countryName);
+                  return (
+                    <label
+                      key={countryName}
+                      className="flex cursor-pointer items-start gap-3 rounded-lg border p-3 hover:bg-muted/50"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => setSelectedCountryListNames(current =>
+                          isSelected
+                            ? current.filter(name => name !== countryName)
+                            : [...current, countryName]
+                        )}
+                        className="mt-0.5 h-4 w-4 accent-violet-600"
+                      />
+                      <span className="min-w-0 flex-1 text-sm font-medium">{countryName}</span>
+                      <span className="text-[10px] text-muted-foreground">
+                        {getCountryListActionForCountry(item, countryName) === "removed"
+                          ? "Retiré de la liste"
+                          : getCountryListActionForCountry(item, countryName) === "added"
+                            ? "Ajouté à la liste"
+                            : "Mise à jour"}
+                        {alreadySaved ? " · Déjà ajouté" : ""}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+              <div className="flex justify-end gap-2 border-t pt-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setIsCountryListNoteDialogOpen(false)}
+                >
+                  Annuler
+                </Button>
+                <Button
+                  type="button"
+                  disabled={selectedCountryListNames.length === 0 || matrixConfigLoading || savingCountryListKey === countryListNoteDialogItem.countryListChange.key}
+                  onClick={async () => {
+                    const item = countryListNoteDialogItem;
+                    if (!item?.countryListChange) return;
+                    const saved = await addCountryListNotesToMatrix(item, selectedCountryListNames);
+                    if (saved) {
+                      setIsCountryListNoteDialogOpen(false);
+                      setCountryListNoteDialogItem(null);
+                      setSelectedCountryListNames([]);
+                    }
+                  }}
+                >
+                  {savingCountryListKey === countryListNoteDialogItem.countryListChange.key
+                    ? "Enregistrement…"
+                    : `Ajouter ${selectedCountryListNames.length} mention(s)`}
+                </Button>
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
 
       <CreateActionAndDeadlineModal
         open={flashActionModalOpen}

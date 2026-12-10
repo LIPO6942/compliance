@@ -27,6 +27,7 @@ interface PlanDataContextType {
   updateAvailableRole: (id: string, update: Partial<AvailableRole>) => Promise<void>;
   removeAvailableRole: (id: string) => Promise<void>;
   activeWorkflows: Record<string, { code: string; name: string, order?: number }>;
+  workflowDataStatus: "loading" | "real" | "demo" | "error" | "empty";
   workflowTasks: WorkflowTask[];
   availableUsers: AvailableUser[];
   availableRoles: AvailableRole[];
@@ -80,6 +81,7 @@ const updatePlanInFirestore = async (newPlan: ComplianceCategory[]) => {
 export const PlanDataProvider = ({ children }: { children: ReactNode }) => {
   const [planData, setPlanData] = useState<ComplianceCategory[]>([]);
   const [activeWorkflows, setActiveWorkflows] = useState<Record<string, { code: string; name: string, order?: number }>>({});
+  const [workflowDataStatus, setWorkflowDataStatus] = useState<"loading" | "real" | "demo" | "error" | "empty">("loading");
   const [workflowTasks, setWorkflowTasks] = useState<WorkflowTask[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [availableUsers, setAvailableUsers] = useState<AvailableUser[]>([]);
@@ -127,45 +129,59 @@ export const PlanDataProvider = ({ children }: { children: ReactNode }) => {
   }, [isLoaded]);
 
   useEffect(() => {
-    if (!isLoaded || !isFirebaseConfigured || !db) return;
+    if (!isLoaded) return;
 
+    if (!isFirebaseConfigured || !db) {
+      setActiveWorkflows({});
+      setWorkflowDataStatus("demo");
+      return;
+    }
+
+    setWorkflowDataStatus("loading");
     const q = query(collection(db, 'workflows'));
-    const unsubscribe = onSnapshot(q, async (snapshot: QuerySnapshot<DocumentData>) => {
-      const workflows: Record<string, { code: string; name: string, order?: number }> = {};
+    const unsubscribe = onSnapshot(
+      q,
+      async (snapshot: QuerySnapshot<DocumentData>) => {
+        const workflows: Record<string, { code: string; name: string, order?: number }> = {};
 
-      // console.log(`[PlanData] Workflows snapshot size: ${snapshot.size}`);
-      for (const workflowDoc of snapshot.docs) {
-        const data = workflowDoc.data() as any;
-        const wfKey = data.workflowId || workflowDoc.id;
+        for (const workflowDoc of snapshot.docs) {
+          const data = workflowDoc.data() as any;
+          const wfKey = data.workflowId || workflowDoc.id;
 
-        // Priorité 1 : mermaidCode direct sur le document racine (instantané et collaboratif)
-        if (data.mermaidCode) {
-          workflows[wfKey] = {
-            code: data.mermaidCode,
-            name: data.name || wfKey,
-            order: data.order
-          };
-        } else if (data.activeVersionId) {
-          // Priorité 2 : fallback via la version sous-collection pour rétrocompatibilité
-          try {
-            const vRef = doc(db as any, 'workflows', workflowDoc.id, 'versions', data.activeVersionId);
-            const vSnap = await getDoc(vRef);
-            if (vSnap.exists()) {
-              workflows[wfKey] = {
-                code: vSnap.data().mermaidCode,
-                name: data.name || wfKey,
-                order: data.order
-              };
-            } else {
-              console.warn(`[PlanData] Version document ${data.activeVersionId} not found for workflow ${workflowDoc.id}`);
+          // Prefer the collaborative root snapshot and retain legacy version support.
+          if (data.mermaidCode) {
+            workflows[wfKey] = {
+              code: data.mermaidCode,
+              name: data.name || wfKey,
+              order: data.order
+            };
+          } else if (data.activeVersionId) {
+            try {
+              const vRef = doc(db as any, 'workflows', workflowDoc.id, 'versions', data.activeVersionId);
+              const vSnap = await getDoc(vRef);
+              if (vSnap.exists()) {
+                workflows[wfKey] = {
+                  code: vSnap.data().mermaidCode,
+                  name: data.name || wfKey,
+                  order: data.order
+                };
+              } else {
+                console.warn(`[PlanData] Version document ${data.activeVersionId} not found for workflow ${workflowDoc.id}`);
+              }
+            } catch (e) {
+              console.error(`[PlanData] Error fetching version for ${workflowDoc.id}:`, e);
             }
-          } catch (e) {
-            console.error(`[PlanData] Error fetching version for ${workflowDoc.id}:`, e);
           }
         }
+
+        setActiveWorkflows(workflows);
+        setWorkflowDataStatus(snapshot.empty ? "empty" : "real");
+      },
+      (error) => {
+        console.error("[PlanData] Error loading workflows:", error);
+        setWorkflowDataStatus("error");
       }
-      setActiveWorkflows(workflows);
-    });
+    );
 
     return () => unsubscribe();
   }, [isLoaded]);
@@ -412,6 +428,7 @@ export const PlanDataProvider = ({ children }: { children: ReactNode }) => {
       removeTask,
       resetToInitialData,
       activeWorkflows,
+      workflowDataStatus,
       workflowTasks,
       auditLogs,
       availableUsers,

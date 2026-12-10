@@ -14,6 +14,20 @@ import { setDeviceLinkedProfile, clearDeviceLinkedProfile, getDeviceLinkedProfil
 import { recordActivity } from '@/contexts/ActivityLogContext';
 import { setActivityUser } from '@/contexts/ActivityLogContext';
 
+const AUTHORIZED_COMPLIANCE_EMAILS = new Set([
+  'moslem.gouia@mae.tn',
+  'moslem@compliancenav.com',
+  'basma.machatt@mae.tn',
+  'basma@compliancenav.com',
+  'leila.kefi@mae.tn',
+  'leila@compliancenav.com',
+]);
+
+export const isAuthorizedComplianceEmail = (email?: string | null): boolean =>
+  Boolean(email && AUTHORIZED_COMPLIANCE_EMAILS.has(email.trim().toLowerCase()));
+
+const AUTHORIZATION_ERROR = "Cette adresse n'est pas autorisée à accéder à Compliance Navigator. Contactez l'administrateur de l'équipe.";
+
 export interface UserProfile {
   name: string;
   role: string;
@@ -96,7 +110,7 @@ export const UserProvider = ({ children }: { children: ReactNode }) => {
   const formatFirebaseAuthError = (code: string): string => {
     switch (code) {
       case 'auth/quota-exceeded':
-        return "Quota journalier d'envoi d'emails Firebase dépassé (limite du forfait gratuit). Utilisez la connexion directe ci-dessous pour accéder immédiatement à l'application.";
+        return "Le quota journalier d'envoi des liens e-mail est dépassé. Veuillez réessayer plus tard ou contacter l'administrateur.";
       case 'auth/invalid-action-code':
         return 'Ce lien de connexion est invalide ou a déjà été utilisé. Veuillez générer un nouveau lien.';
       case 'auth/expired-action-code':
@@ -113,6 +127,14 @@ export const UserProvider = ({ children }: { children: ReactNode }) => {
   const completeEmailSignIn = useCallback(async (email: string) => {
     if (!auth || typeof window === 'undefined') return;
 
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!isAuthorizedComplianceEmail(normalizedEmail)) {
+      setEmailLinkStatus('error');
+      setEmailLinkError(AUTHORIZATION_ERROR);
+      setError(AUTHORIZATION_ERROR);
+      throw new Error(AUTHORIZATION_ERROR);
+    }
+
     const currentUrl = pendingLinkRef.current || window.location.href;
     if (!isSignInWithEmailLink(auth, currentUrl)) {
       setEmailLinkStatus('error');
@@ -122,18 +144,19 @@ export const UserProvider = ({ children }: { children: ReactNode }) => {
 
     setEmailLinkStatus('verifying');
     setEmailLinkError(null);
+    setError(null);
 
     try {
-      await signInWithEmailLink(auth, email.trim(), currentUrl);
+      await signInWithEmailLink(auth, normalizedEmail, currentUrl);
       clearStoredEmailForSignIn();
       pendingLinkRef.current = null;
       setEmailLinkStatus('success');
 
       recordActivity({
         action: 'LOGIN',
-        label: `Connexion par lien e-mail : ${email.trim()}`,
+        label: `Connexion par lien e-mail : ${normalizedEmail}`,
         detail: `Authentification sécurisée par lien Firebase`,
-        userEmail: email.trim(),
+        userEmail: normalizedEmail,
         userName: email.trim().split('@')[0],
         module: 'Authentification'
       });
@@ -156,10 +179,13 @@ export const UserProvider = ({ children }: { children: ReactNode }) => {
     }
   }, []);
 
-  // Direct login: stores profile on this device, no email / Firebase auth needed
+  // Local profile selection is kept only for the no-Firebase demonstration mode.
   const loginDirectly = useCallback(async (email: string, name?: string, role?: string) => {
     const trimmedEmail = email.trim();
     if (!trimmedEmail) throw new Error("Veuillez saisir une adresse email.");
+    if (isFirebaseConfigured) {
+      throw new Error("La connexion directe est réservée au mode démonstration. Connectez-vous avec le lien sécurisé envoyé par e-mail.");
+    }
 
     const newProfile: UserProfile = {
       name: name || trimmedEmail.split('@')[0],
@@ -205,7 +231,7 @@ export const UserProvider = ({ children }: { children: ReactNode }) => {
       if (storedEmail) {
         // We have the email stored locally -> auto-login immediately
         completeEmailSignIn(storedEmail).catch(() => {
-          setEmailLinkStatus('needs-email');
+          // The handler already records the actionable authentication error.
         });
       } else {
         // User opened email on mobile / new browser -> show email confirmation in UI
@@ -258,6 +284,19 @@ export const UserProvider = ({ children }: { children: ReactNode }) => {
 
     const unsubscribeAuth = onAuthStateChanged(auth, async (authUser) => {
       if (authUser) {
+        if (!isAuthorizedComplianceEmail(authUser.email)) {
+          setError(AUTHORIZATION_ERROR);
+          setUser(null);
+          setActivityUser(null);
+          setIsLoaded(true);
+          clearTimeout(safetyTimer);
+          try {
+            await auth.signOut();
+          } catch { /* ignore sign-out errors */ }
+          return;
+        }
+        setError(null);
+
         try {
           const userDocRef = doc(db!, 'users', authUser.uid);
 
@@ -370,36 +409,13 @@ export const UserProvider = ({ children }: { children: ReactNode }) => {
           clearTimeout(safetyTimer);
         }
       } else {
-        // Not authenticated in Firebase — try restoring from device linked profile first
+        // Firebase-configured sessions must come from Firebase Auth, never localStorage.
         try {
-          const linked = getDeviceLinkedProfile();
-          if (linked) {
-            const saved = typeof window !== 'undefined' ? window.localStorage?.getItem('compliance_saved_user') : null;
-            const savedProfile = saved ? JSON.parse(saved) : null;
-            const restoredProfile = savedProfile || { name: linked.name, role: linked.role, email: linked.email };
-            // Restore user silently — no login page shown on return visit
-            setUser(restoredProfile);
-            setActivityUser({ email: restoredProfile.email, name: restoredProfile.name, role: restoredProfile.role });
-            setIsLoaded(true);
-            clearTimeout(safetyTimer);
-            return;
-          }
+          window.localStorage?.removeItem('compliance_saved_user');
         } catch { /* ignore */ }
-
-        // Fallback to generic saved user
-        try {
-          const saved = typeof window !== 'undefined' ? window.localStorage?.getItem('compliance_saved_user') : null;
-          if (saved) {
-            const localProfile = JSON.parse(saved);
-            setUser(localProfile);
-            setActivityUser({ email: localProfile.email, name: localProfile.name, role: localProfile.role });
-          } else {
-            setUser(null);
-            setActivityUser(null);
-          }
-        } catch {
-          setUser(null);
-        }
+        clearDeviceLinkedProfile();
+        setUser(null);
+        setActivityUser(null);
         setIsLoaded(true);
         clearTimeout(safetyTimer);
       }
@@ -418,10 +434,14 @@ export const UserProvider = ({ children }: { children: ReactNode }) => {
       throw new Error("Configuration Firebase manquante. Veuillez vérifier vos identifiants dans .env.local.");
     }
 
-    const trimmedEmail = email.trim();
+    const trimmedEmail = email.trim().toLowerCase();
     if (!trimmedEmail) {
       throw new Error("Veuillez saisir une adresse email valide.");
     }
+    if (!isAuthorizedComplianceEmail(trimmedEmail)) {
+      throw new Error(AUTHORIZATION_ERROR);
+    }
+    setError(null);
 
     const actionCodeSettings = {
       url: window.location.origin + '/login',
@@ -437,7 +457,7 @@ export const UserProvider = ({ children }: { children: ReactNode }) => {
       let msg = "Une erreur est survenue lors de l'envoi du lien magique.";
 
       if (code === 'auth/quota-exceeded') {
-        msg = "Quota journalier d'envoi d'emails Firebase dépassé (limite du forfait gratuit). Utilisez la connexion directe ci-dessous pour accéder immédiatement à l'application sans attendre.";
+        msg = "Quota journalier d'envoi des liens e-mail dépassé. Veuillez réessayer plus tard ou contacter l'administrateur.";
       } else if (code === 'auth/unauthorized-domain') {
         msg = `Le domaine "${window.location.hostname}" n'est pas autorisé dans Firebase. Ajoutez ce domaine dans la Console Firebase > Authentication > Paramètres > Domaines autorisés.`;
       } else if (code === 'auth/operation-not-allowed') {

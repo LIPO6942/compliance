@@ -1,5 +1,7 @@
 import React from "react";
 import { AppLayout } from "@/components/layout/AppLayout";
+import { ActivityLogProvider } from "@/contexts/ActivityLogContext";
+import { LegalBasesProvider } from "@/contexts/LegalBasesContext";
 import { PlanDataProvider } from "@/contexts/PlanDataContext";
 import { DocumentsProvider } from "@/contexts/DocumentsContext";
 import { IdentifiedRegulationsProvider } from "@/contexts/IdentifiedRegulationsContext";
@@ -16,7 +18,6 @@ import { RequirementsProvider } from "@/contexts/RequirementsContext";
 import { MatrixConfigProvider } from "@/contexts/MatrixConfigContext";
 import { MemoProvider } from "@/contexts/MemoContext";
 import { RegulatoryWatchProvider } from "@/contexts/RegulatoryWatchContext";
-
 import { AuthGuard } from "@/components/auth/AuthGuard";
 
 export default function ApplicationGroupLayout({
@@ -26,40 +27,43 @@ export default function ApplicationGroupLayout({
 }) {
   return (
     <AuthGuard>
-      <PlanDataProvider>
-        <DocumentsProvider>
-          <DocumentTypesProvider>
-            <IdentifiedRegulationsProvider>
-              <TrainingDataProvider>
-                <RiskMappingProvider>
-                  <KeywordsProvider>
-                    <NewsProvider>
-                      <TeamProvider>
-                        <TimelineProvider>
-                          <NotificationProvider>
-                            <EcosystemProvider>
-                              <RequirementsProvider>
-                                <MatrixConfigProvider>
-                                  <MemoProvider>
-                                    <RegulatoryWatchProvider>
-                                      <AppLayout>{children}</AppLayout>
-                                    </RegulatoryWatchProvider>
-                                  </MemoProvider>
-                                </MatrixConfigProvider>
-                              </RequirementsProvider>
-                            </EcosystemProvider>
-                          </NotificationProvider>
-                        </TimelineProvider>
-                      </TeamProvider>
-                    </NewsProvider>
-                  </KeywordsProvider>
-                </RiskMappingProvider>
-              </TrainingDataProvider>
-            </IdentifiedRegulationsProvider>
-          </DocumentTypesProvider>
-        </DocumentsProvider>
-      </PlanDataProvider>
+      <ActivityLogProvider>
+        <LegalBasesProvider>
+          <PlanDataProvider>
+            <DocumentsProvider>
+              <DocumentTypesProvider>
+                <IdentifiedRegulationsProvider>
+                  <TrainingDataProvider>
+                    <RiskMappingProvider>
+                      <KeywordsProvider>
+                        <NewsProvider>
+                          <TeamProvider>
+                            <TimelineProvider>
+                              <NotificationProvider>
+                                <EcosystemProvider>
+                                  <RequirementsProvider>
+                                    <MatrixConfigProvider>
+                                      <MemoProvider>
+                                        <RegulatoryWatchProvider>
+                                          <AppLayout>{children}</AppLayout>
+                                        </RegulatoryWatchProvider>
+                                      </MemoProvider>
+                                    </MatrixConfigProvider>
+                                  </RequirementsProvider>
+                                </EcosystemProvider>
+                              </NotificationProvider>
+                            </TimelineProvider>
+                          </TeamProvider>
+                        </NewsProvider>
+                      </KeywordsProvider>
+                    </RiskMappingProvider>
+                  </TrainingDataProvider>
+                </IdentifiedRegulationsProvider>
+              </DocumentTypesProvider>
+            </DocumentsProvider>
+          </PlanDataProvider>
+        </LegalBasesProvider>
+      </ActivityLogProvider>
     </AuthGuard>
   );
 }
-

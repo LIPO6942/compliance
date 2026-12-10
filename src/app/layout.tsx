@@ -33,8 +33,6 @@ const spaceGrotesk = Space_Grotesk({
 
 import { UserProvider } from "@/contexts/UserContext";
 import { ThemeProvider } from "@/contexts/ThemeContext";
-import { ActivityLogProvider } from "@/contexts/ActivityLogContext";
-import { LegalBasesProvider } from "@/contexts/LegalBasesContext";
 
 export default function RootLayout({
   children,
@@ -46,14 +44,10 @@ export default function RootLayout({
       <body className="font-body antialiased min-h-screen flex flex-col overflow-x-hidden">
         <Script src="https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.45.0/min/vs/loader.min.js" strategy="afterInteractive" />
         <ThemeProvider>
-          <ActivityLogProvider>
-            <UserProvider>
-              <LegalBasesProvider>
-                {children}
-                <Toaster />
-              </LegalBasesProvider>
-            </UserProvider>
-          </ActivityLogProvider>
+          <UserProvider>
+            {children}
+            <Toaster />
+          </UserProvider>
         </ThemeProvider>
       </body>
     </html>
