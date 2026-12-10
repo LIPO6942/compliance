@@ -146,8 +146,10 @@ export default function LoginPage() {
                     aria-pressed={authMode === 'link'}
                     onClick={() => {
                       setAuthMode('link');
+                      clearEmailLinkStatus();
                       setFormError(null);
                       setPasswordResetSent(false);
+                      setPassword('');
                     }}
                     className={`rounded-lg px-3 py-2 text-sm font-bold transition ${authMode === 'link' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
                   >
@@ -158,8 +160,10 @@ export default function LoginPage() {
                     aria-pressed={authMode === 'password'}
                     onClick={() => {
                       setAuthMode('password');
+                      clearEmailLinkStatus();
                       setFormError(null);
                       setLinkSent(false);
+                      setPasswordResetSent(false);
                     }}
                     className={`rounded-lg px-3 py-2 text-sm font-bold transition ${authMode === 'password' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
                   >
@@ -180,6 +184,7 @@ export default function LoginPage() {
                     setEmail(event.target.value);
                     setFormError(null);
                     setLinkSent(false);
+                    setPasswordResetSent(false);
                   }}
                   placeholder="nom@mae.tn"
                   className="h-11 rounded-xl"
