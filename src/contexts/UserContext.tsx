@@ -4,6 +4,8 @@ import React, { createContext, useContext, useState, ReactNode, useEffect, useCa
 import {
   onAuthStateChanged,
   sendSignInLinkToEmail,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   isSignInWithEmailLink,
   signInWithEmailLink
 } from "firebase/auth";
@@ -46,6 +48,8 @@ interface UserContextType {
   emailLinkStatus: EmailLinkStatus;
   emailLinkError: string | null;
   login: (email: string) => Promise<void>;
+  loginWithPassword: (email: string, password: string) => Promise<void>;
+  requestPasswordReset: (email: string) => Promise<void>;
   loginDirectly: (email: string, name?: string, role?: string) => Promise<void>;
   completeEmailSignIn: (email: string) => Promise<void>;
   updateUser: (newProfile: Partial<UserProfile>) => Promise<void>;
@@ -476,6 +480,72 @@ export const UserProvider = ({ children }: { children: ReactNode }) => {
     }
   };
 
+  const loginWithPassword = async (email: string, password: string) => {
+    if (!isFirebaseConfigured || !auth) {
+      throw new Error("Configuration Firebase manquante. Veuillez vérifier les identifiants de l'application.");
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail) throw new Error("Veuillez saisir une adresse email valide.");
+    if (!isAuthorizedComplianceEmail(normalizedEmail)) throw new Error(AUTHORIZATION_ERROR);
+    if (!password) throw new Error("Veuillez saisir votre mot de passe.");
+
+    setError(null);
+    try {
+      await signInWithEmailAndPassword(auth, normalizedEmail, password);
+      recordActivity({
+        action: 'LOGIN',
+        label: `Connexion par mot de passe : ${normalizedEmail}`,
+        detail: 'Authentification sécurisée Firebase',
+        userEmail: normalizedEmail,
+        userName: normalizedEmail.split('@')[0],
+        module: 'Authentification'
+      });
+    } catch (err: any) {
+      const code = err?.code || '';
+      let message = "Adresse e-mail ou mot de passe incorrect.";
+      if (code === 'auth/operation-not-allowed') {
+        message = "La connexion par mot de passe n'est pas encore activée dans Firebase Authentication.";
+      } else if (code === 'auth/too-many-requests') {
+        message = "Trop de tentatives de connexion. Veuillez patienter avant de réessayer.";
+      } else if (code === 'auth/network-request-failed') {
+        message = "Échec de connexion au réseau. Vérifiez votre accès Internet.";
+      } else if (code === 'auth/user-disabled') {
+        message = "Ce compte utilisateur a été temporairement désactivé.";
+      }
+      throw new Error(message);
+    }
+  };
+
+  const requestPasswordReset = async (email: string) => {
+    if (!isFirebaseConfigured || !auth) {
+      throw new Error("Configuration Firebase manquante. Veuillez vérifier les identifiants de l'application.");
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail) throw new Error("Veuillez saisir une adresse email valide.");
+    if (!isAuthorizedComplianceEmail(normalizedEmail)) throw new Error(AUTHORIZATION_ERROR);
+
+    setError(null);
+    auth.languageCode = 'fr';
+    try {
+      await sendPasswordResetEmail(auth, normalizedEmail);
+    } catch (err: any) {
+      const code = err?.code || '';
+      let message = "Impossible d'envoyer l'e-mail de création ou de réinitialisation du mot de passe.";
+      if (code === 'auth/operation-not-allowed') {
+        message = "Activez d'abord le fournisseur Email/Password dans Firebase Authentication.";
+      } else if (code === 'auth/too-many-requests') {
+        message = "Trop de demandes récentes. Veuillez patienter avant de réessayer.";
+      } else if (code === 'auth/unauthorized-domain') {
+        message = "Le domaine de l'application n'est pas autorisé dans Firebase Authentication.";
+      } else if (code === 'auth/network-request-failed') {
+        message = "Échec de connexion au réseau. Vérifiez votre accès Internet.";
+      }
+      throw new Error(message);
+    }
+  };
+
   const updateUser = async (newProfile: Partial<UserProfile>) => {
     if (!isFirebaseConfigured || !db || !user?.uid) {
       if (user) {
@@ -530,6 +600,8 @@ export const UserProvider = ({ children }: { children: ReactNode }) => {
       emailLinkStatus,
       emailLinkError,
       login,
+      loginWithPassword,
+      requestPasswordReset,
       loginDirectly,
       completeEmailSignIn,
       updateUser,
