@@ -1,151 +1,204 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useUser } from '@/contexts/UserContext';
+import { isFirebaseConfigured } from '@/lib/firebase';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Loader2, ShieldCheck, ArrowRight, ChevronRight } from 'lucide-react';
+import { Input } from '@/components/ui/input';
+import { Loader2, ShieldCheck, ChevronRight, Mail, CheckCircle2 } from 'lucide-react';
 import { Logo } from '@/components/icons/Logo';
-import { useToast } from "@/hooks/use-toast";
+import { useToast } from '@/hooks/use-toast';
 
-// Real team members from Governance Network (mae.tn)
-const REAL_TEAM_PROFILES = [
-    {
-        id: "1",
-        name: "Moslem G.",
-        role: "COMPLIANCE OFFICER",
-        email: "moslem.gouia@mae.tn",
-        initials: "MG",
-        color: "bg-blue-600",
-    },
-    {
-        id: "2",
-        name: "Basma Machatt",
-        role: "RISK OFFICER",
-        email: "basma.machatt@mae.tn",
-        initials: "BM",
-        color: "bg-blue-500",
-    },
-    {
-        id: "3",
-        name: "Leila Kefi",
-        role: "COMPLIANCE OFFICER",
-        email: "leila.kefi@mae.tn",
-        initials: "LK",
-        color: "bg-indigo-600",
-    },
-    {
-        id: "4",
-        name: "Compliance AI",
-        role: "ASSISTANT INTELLIGENT",
-        email: "ai@compliancenav.ai",
-        initials: "AI",
-        color: "bg-slate-800",
-    }
+const DEMO_TEAM_PROFILES = [
+  { id: '1', name: 'Moslem G.', role: 'COMPLIANCE OFFICER', email: 'moslem.gouia@mae.tn', initials: 'MG', color: 'bg-blue-600' },
+  { id: '2', name: 'Basma Machatt', role: 'RISK OFFICER', email: 'basma.machatt@mae.tn', initials: 'BM', color: 'bg-blue-500' },
+  { id: '3', name: 'Leila Kefi', role: 'COMPLIANCE OFFICER', email: 'leila.kefi@mae.tn', initials: 'LK', color: 'bg-indigo-600' },
 ];
 
 export default function LoginPage() {
-    const { loginDirectly, isLoaded, user } = useUser();
-    const router = useRouter();
-    const { toast } = useToast();
-    const [loadingId, setLoadingId] = useState<string | null>(null);
+  const {
+    login,
+    loginDirectly,
+    completeEmailSignIn,
+    clearEmailLinkStatus,
+    emailLinkStatus,
+    emailLinkError,
+    error,
+    isLoaded,
+    user,
+  } = useUser();
+  const router = useRouter();
+  const { toast } = useToast();
+  const [email, setEmail] = useState('');
+  const [loadingId, setLoadingId] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [linkSent, setLinkSent] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const needsEmailConfirmation = emailLinkStatus === 'needs-email';
 
-    // If already logged in (e.g. auto-restored from localStorage), redirect immediately
-    useEffect(() => {
-        if (user && isLoaded) {
-            router.replace('/dashboard');
-        }
-    }, [user, isLoaded, router]);
+  useEffect(() => {
+    if (user && isLoaded) router.replace('/dashboard');
+  }, [user, isLoaded, router]);
 
-    const handleSelect = async (profile: typeof REAL_TEAM_PROFILES[0]) => {
-        setLoadingId(profile.id);
-        try {
-            await loginDirectly(profile.email, profile.name, profile.role);
-            // loginDirectly sets the user state AND persists the profile to localStorage
-            // UserContext will see user != null and this page will auto-redirect
-        } catch (err: any) {
-            toast({
-                title: "Erreur de connexion",
-                description: err?.message || "Impossible de se connecter.",
-                variant: "destructive"
-            });
-            setLoadingId(null);
-        }
-    };
+  const handleEmailSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setIsSubmitting(true);
+    setFormError(null);
 
-    // Still checking stored session
-    if (!isLoaded) {
-        return (
-            <div className="flex min-h-screen items-center justify-center bg-slate-50">
-                <Loader2 className="h-8 w-8 animate-spin text-primary" />
-            </div>
-        );
+    try {
+      if (needsEmailConfirmation) {
+        await completeEmailSignIn(email);
+      } else {
+        clearEmailLinkStatus();
+        await login(email);
+        setLinkSent(true);
+      }
+    } catch (err: any) {
+      const message = err?.message || 'Impossible de vérifier cette adresse e-mail.';
+      setFormError(message);
+      toast({ title: 'Connexion impossible', description: message, variant: 'destructive' });
+    } finally {
+      setIsSubmitting(false);
     }
+  };
 
-    // Already authenticated — show brief redirect screen
-    if (user) {
-        return (
-            <div className="flex min-h-screen items-center justify-center bg-slate-50">
-                <div className="text-center space-y-3">
-                    <ShieldCheck className="h-10 w-10 text-green-600 mx-auto" />
-                    <p className="font-bold text-slate-700">Connecté — Redirection...</p>
-                </div>
-            </div>
-        );
+  const handleSelectDemoProfile = async (profile: typeof DEMO_TEAM_PROFILES[number]) => {
+    setLoadingId(profile.id);
+    try {
+      await loginDirectly(profile.email, profile.name, profile.role);
+    } catch (err: any) {
+      const message = err?.message || 'Impossible de charger ce profil de démonstration.';
+      toast({ title: 'Erreur de connexion', description: message, variant: 'destructive' });
+      setLoadingId(null);
     }
+  };
 
+  if (!isLoaded) {
     return (
-        <div className="flex min-h-screen items-center justify-center p-4 bg-slate-50">
-            <Card className="w-full max-w-md border-2 border-slate-100 shadow-xl rounded-3xl overflow-hidden animate-in zoom-in-95 duration-300">
-                <CardHeader className="text-center pt-8 pb-4">
-                    <div className="mx-auto mb-3 flex justify-center">
-                        <Logo className="h-16 w-16 bg-white shadow-lg rounded-full p-2" />
-                    </div>
-                    <CardTitle className="text-2xl font-black tracking-tight">Compliance Navigator</CardTitle>
-                    <CardDescription className="text-slate-500 font-medium">
-                        Sélectionnez votre compte pour accéder à l'application.
-                    </CardDescription>
-                </CardHeader>
-
-                <CardContent className="pb-8 pt-2 space-y-2">
-                    {REAL_TEAM_PROFILES.map((profile) => {
-                        const isLoading = loadingId === profile.id;
-                        const isDisabled = loadingId !== null;
-                        return (
-                            <button
-                                key={profile.id}
-                                type="button"
-                                onClick={() => handleSelect(profile)}
-                                disabled={isDisabled}
-                                className="w-full flex items-center gap-4 p-4 rounded-2xl border-2 border-slate-100 bg-white hover:border-primary/40 hover:bg-primary/5 hover:shadow-md transition-all text-left group disabled:opacity-50 disabled:cursor-wait"
-                            >
-                                {/* Avatar */}
-                                <div className={`w-12 h-12 rounded-xl ${profile.color} text-white flex items-center justify-center font-black text-sm flex-shrink-0 shadow`}>
-                                    {profile.initials}
-                                </div>
-
-                                {/* Info */}
-                                <div className="flex-1 min-w-0">
-                                    <p className="font-bold text-sm text-slate-900 truncate">{profile.name}</p>
-                                    <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wide truncate">{profile.role}</p>
-                                </div>
-
-                                {/* Arrow or spinner */}
-                                {isLoading ? (
-                                    <Loader2 className="h-5 w-5 text-primary animate-spin flex-shrink-0" />
-                                ) : (
-                                    <ChevronRight className="h-5 w-5 text-slate-300 group-hover:text-primary group-hover:translate-x-0.5 transition-all flex-shrink-0" />
-                                )}
-                            </button>
-                        );
-                    })}
-
-                    <p className="text-center text-[11px] text-slate-400 pt-2 pb-1">
-                        🔒 Votre session est mémorisée sur cet appareil — connexion automatique lors de vos prochaines visites.
-                    </p>
-                </CardContent>
-            </Card>
-        </div>
+      <div className="flex min-h-screen items-center justify-center bg-slate-50">
+        <Loader2 className="h-8 w-8 animate-spin text-primary" />
+      </div>
     );
+  }
+
+  if (user) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50">
+        <div className="space-y-3 text-center">
+          <ShieldCheck className="mx-auto h-10 w-10 text-green-600" />
+          <p className="font-bold text-slate-700">Connecté — Redirection...</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-slate-50 p-4">
+      <Card className="w-full max-w-md animate-in overflow-hidden rounded-3xl border-2 border-slate-100 shadow-xl zoom-in-95 duration-300">
+        <CardHeader className="space-y-2 pb-4 pt-8 text-center">
+          <div className="mx-auto mb-3 flex justify-center">
+            <Logo className="h-16 w-16 rounded-full bg-white p-2 shadow-lg" />
+          </div>
+          <CardTitle className="text-2xl font-black tracking-tight">Compliance Navigator</CardTitle>
+          <CardDescription className="font-medium text-slate-500">
+            {isFirebaseConfigured
+              ? 'Connexion sécurisée réservée aux adresses e-mail autorisées.'
+              : 'Mode démonstration local : aucune donnée Firestore réelle n’est utilisée.'}
+          </CardDescription>
+        </CardHeader>
+
+        <CardContent className="space-y-4 pb-8 pt-2">
+          {isFirebaseConfigured ? (
+            <form onSubmit={handleEmailSubmit} className="space-y-4">
+              <div className="space-y-2">
+                <label htmlFor="login-email" className="text-sm font-bold text-slate-700">Adresse e-mail professionnelle</label>
+                <Input
+                  id="login-email"
+                  name="email"
+                  type="email"
+                  autoComplete="email"
+                  required
+                  value={email}
+                  onChange={(event) => {
+                    setEmail(event.target.value);
+                    setFormError(null);
+                    setLinkSent(false);
+                  }}
+                  placeholder="nom@mae.tn"
+                  className="h-11 rounded-xl"
+                />
+                {needsEmailConfirmation && (
+                  <p className="text-xs font-medium text-amber-700">
+                    Saisissez l’adresse qui a reçu le lien de connexion pour confirmer votre identité.
+                  </p>
+                )}
+              </div>
+
+              {(formError || emailLinkError || error) && (
+                <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm font-medium text-rose-700">
+                  {formError || emailLinkError || error}
+                </p>
+              )}
+
+              {linkSent && !needsEmailConfirmation && (
+                <p role="status" className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm font-medium text-emerald-800">
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>Un lien sécurisé a été envoyé à {email.trim().toLowerCase()}. Ouvrez-le sur cet appareil pour terminer la connexion.</span>
+                </p>
+              )}
+
+              <Button type="submit" disabled={isSubmitting} className="h-11 w-full rounded-xl font-bold">
+                {isSubmitting ? (
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                ) : needsEmailConfirmation ? (
+                  <ShieldCheck className="mr-2 h-4 w-4" />
+                ) : (
+                  <Mail className="mr-2 h-4 w-4" />
+                )}
+                {isSubmitting ? 'Vérification…' : needsEmailConfirmation ? 'Confirmer l’adresse e-mail' : linkSent ? 'Renvoyer un lien sécurisé' : 'Recevoir un lien sécurisé'}
+              </Button>
+
+              <p className="text-center text-[11px] text-slate-400">
+                Le lien confirme l’adresse e-mail et ouvre une session Firebase authentifiée.
+              </p>
+            </form>
+          ) : (
+            <div className="space-y-2">
+              {DEMO_TEAM_PROFILES.map((profile) => {
+                const isLoading = loadingId === profile.id;
+                const isDisabled = loadingId !== null;
+                return (
+                  <button
+                    key={profile.id}
+                    type="button"
+                    onClick={() => handleSelectDemoProfile(profile)}
+                    disabled={isDisabled}
+                    className="group flex w-full items-center gap-4 rounded-2xl border-2 border-slate-100 bg-white p-4 text-left transition-all hover:border-primary/40 hover:bg-primary/5 hover:shadow-md disabled:cursor-wait disabled:opacity-50"
+                  >
+                    <div className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl ${profile.color} text-sm font-black text-white shadow`}>
+                      {profile.initials}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-bold text-slate-900">{profile.name}</p>
+                      <p className="truncate text-[11px] font-semibold uppercase tracking-wide text-slate-400">{profile.role}</p>
+                    </div>
+                    {isLoading ? (
+                      <Loader2 className="h-5 w-5 shrink-0 animate-spin text-primary" />
+                    ) : (
+                      <ChevronRight className="h-5 w-5 shrink-0 text-slate-300 transition-all group-hover:translate-x-0.5 group-hover:text-primary" />
+                    )}
+                  </button>
+                );
+              })}
+              <p className="pt-2 text-center text-[11px] text-slate-400">
+                Profils locaux réservés au mode démo sans connexion Firebase.
+              </p>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
 }
