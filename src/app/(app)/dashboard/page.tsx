@@ -65,6 +65,10 @@ export default function DashboardPage() {
   const { risks, editRisk } = useRiskMapping();
   const { overrides: matrixOverrides, baselineOverrides, updateOverride, loading: matrixConfigLoading } = useMatrixConfig();
   const [savingCountryListKey, setSavingCountryListKey] = React.useState<string | null>(null);
+  const [countryListNoteDialogItem, setCountryListNoteDialogItem] = React.useState<NewsItem | null>(null);
+  const [isCountryListNoteDialogOpen, setIsCountryListNoteDialogOpen] = React.useState(false);
+  const [selectedCountryListNames, setSelectedCountryListNames] = React.useState<string[]>([]);
+  const [isMobileFlashActionsOpen, setIsMobileFlashActionsOpen] = React.useState(false);
 
   // Utilités pour le cycle des points d'action (idempotent avec risk-mapping/page)
   const cycleActionStatus = (s: number): 0 | 33 | 66 | 100 => {
@@ -279,13 +283,16 @@ export default function DashboardPage() {
     return [change.authority, change.listType, getCountryListActionForCountry(item, countryName), item.date, countryName].join(":");
   };
 
-  const addCountryListNotesToMatrix = async (item: NewsItem) => {
+  const addCountryListNotesToMatrix = async (item: NewsItem, selectedNames?: string[]) => {
     const change = item.countryListChange;
-    if (!change) return;
-    const countryNames = resolveCountryMatrixNames(change.countries);
+    if (!change) return false;
+    const resolvedNames = resolveCountryMatrixNames(change.countries);
+    const countryNames = selectedNames
+      ? resolvedNames.filter(countryName => selectedNames.includes(countryName))
+      : resolvedNames;
     if (countryNames.length === 0) {
-      toast({ title: "Aucun pays correspondant", description: "Les pays détectés ne correspondent pas aux pays paramétrés dans la matrice.", variant: "destructive" });
-      return;
+      toast({ title: "Aucun pays sélectionné", description: "Sélectionnez au moins un pays correspondant aux paramètres de la matrice.", variant: "destructive" });
+      return false;
     }
 
     setSavingCountryListKey(change.key);
@@ -316,11 +323,13 @@ export default function DashboardPage() {
         title: addedCount > 0 ? "Mention ajoutée à la matrice" : "Mention déjà présente",
         description: addedCount > 0
           ? `Une remarque de veille a été ajoutée pour ${addedCount} pays. Les niveaux de risque restent inchangés.`
-          : "Cette actualité est déjà enregistrée dans les paramètres des pays.",
+          : "Cette actualité est déjà enregistrée dans les paramètres des pays sélectionnés.",
       });
+      return true;
     } catch (error) {
       console.error("[Dashboard] Erreur lors de l'ajout des remarques pays :", error);
       toast({ title: "Échec de l'enregistrement", description: "La remarque n'a pas pu être enregistrée dans la matrice.", variant: "destructive" });
+      return false;
     } finally {
       setSavingCountryListKey(null);
     }
@@ -338,6 +347,42 @@ export default function DashboardPage() {
       )
     )
   );
+  const activeFlashChangedCountryCount = activeFlash?.countryListChange
+    ? new Set([
+        ...(activeFlash.countryListChange.removedCountries || []),
+        ...(activeFlash.countryListChange.addedCountries || []),
+        ...(!activeFlash.countryListChange.removedCountries?.length && !activeFlash.countryListChange.addedCountries?.length
+          ? activeFlash.countryListChange.countries
+          : []),
+      ]).size
+    : 0;
+  const countryListNoteDialogCountries = countryListNoteDialogItem?.countryListChange
+    ? resolveCountryMatrixNames(countryListNoteDialogItem.countryListChange.countries)
+    : [];
+  const countryListMatrixButtonLabel = matrixConfigLoading
+    ? "Chargement…"
+    : savingCountryListKey === activeFlash?.countryListChange?.key
+      ? "Enregistrement…"
+      : activeFlashMentionAlreadySaved
+        ? "Mention ajoutée"
+        : "+ Mention Matrice";
+
+  const handleRequestCountryListNote = (item: NewsItem) => {
+    const countryNames = item.countryListChange
+      ? resolveCountryMatrixNames(item.countryListChange.countries)
+      : [];
+    if (countryNames.length === 0) {
+      toast({ title: "Aucun pays correspondant", description: "Les pays détectés ne correspondent pas aux pays paramétrés dans la matrice.", variant: "destructive" });
+      return;
+    }
+    if (countryNames.length === 1) {
+      void addCountryListNotesToMatrix(item, countryNames);
+      return;
+    }
+    setCountryListNoteDialogItem(item);
+    setSelectedCountryListNames(countryNames);
+    setIsCountryListNoteDialogOpen(true);
+  };
 
   const handleConvertFlashToAlert = async (item: any) => {
     try {
@@ -1878,14 +1923,14 @@ export default function DashboardPage() {
 
         {/* Bandeau réglementaire de production : flash tunisien ou évolution GAFI / UE */}
         {activeFlash && (
-          <div className="group/flash relative overflow-hidden rounded-2xl bg-gradient-to-r from-rose-950 via-rose-900 to-slate-900 border border-rose-500/40 p-5 text-white shadow-xl shadow-rose-950/20 backdrop-blur-md animate-in fade-in slide-in-from-top-3 duration-500">
+          <div className="group/flash relative overflow-hidden rounded-2xl bg-gradient-to-r from-rose-950 via-rose-900 to-slate-900 border border-rose-500/40 p-3 sm:p-5 text-white shadow-xl shadow-rose-950/20 backdrop-blur-md animate-in fade-in slide-in-from-top-3 duration-500">
             <div className="absolute top-0 right-0 -mt-8 -mr-8 w-40 h-40 bg-rose-500/20 rounded-full blur-3xl pointer-events-none" />
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 relative z-10">
-              <div className="flex items-start gap-3.5">
-                <div className="p-2.5 bg-rose-500/20 text-rose-400 rounded-xl border border-rose-500/30 animate-pulse mt-0.5 flex-shrink-0">
-                  <ShieldAlert className="h-5 w-5" />
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 sm:gap-4 relative z-10">
+              <div className="flex items-start gap-2.5 sm:gap-3.5 min-w-0">
+                <div className="p-2 sm:p-2.5 bg-rose-500/20 text-rose-400 rounded-xl border border-rose-500/30 animate-pulse mt-0.5 flex-shrink-0">
+                  <ShieldAlert className="h-4 w-4 sm:h-5 sm:w-5" />
                 </div>
-                <div className="space-y-1.5">
+                <div className="space-y-1 sm:space-y-1.5 min-w-0 w-full">
                   <div className="flex items-center gap-2 flex-wrap">
                     <Badge className="bg-rose-500 text-white text-[9px] font-black uppercase tracking-wider px-2 py-0.5 shadow-sm">
                       {activeFlash.countryListChange ? "🚨 MISE À JOUR DES LISTES GAFI / UE" : "🚨 FLASH RÉGLEMENTAIRE TUNISIE"}
@@ -1907,18 +1952,18 @@ export default function DashboardPage() {
                     </span>
                   </div>
                   <h4
-                    className="text-sm font-bold text-white leading-snug"
+                    className="text-xs sm:text-sm font-bold text-white leading-snug line-clamp-2 sm:line-clamp-none pr-5 lg:pr-0"
                     title={isInsuranceItem(activeFlash) ? "Texte officiel prioritaire - Secteur Assurances" : undefined}
                   >
                     {activeFlash.title}
                   </h4>
                   {activeFlash.description && (
-                    <p className="text-xs text-rose-100/75 line-clamp-1 leading-relaxed">
+                    <p className="hidden sm:block text-xs text-rose-100/75 line-clamp-1 leading-relaxed">
                       {activeFlash.description}
                     </p>
                   )}
                   {activeFlash.countryListChange && (
-                    <p className="text-[10px] font-semibold text-rose-100/90">
+                    <p className="hidden sm:block text-[10px] font-semibold text-rose-100/90">
                       {activeFlash.countryListChange.removedCountries?.length ? (
                         <span>Pays retirés : {activeFlash.countryListChange.removedCountries.join(", ")}</span>
                       ) : null}
@@ -1933,12 +1978,35 @@ export default function DashboardPage() {
                         : null}
                     </p>
                   )}
+                  {activeFlash.countryListChange && (
+                    <div className="sm:hidden text-[10px] font-semibold text-rose-100/90">
+                      <p>
+                        {activeFlashChangedCountryCount} pays concerné{activeFlashChangedCountryCount > 1 ? "s" : ""}
+                        {activeFlash.countryListChange.removedCountries?.length ? ` · ${activeFlash.countryListChange.removedCountries.length} retiré(s)` : ""}
+                        {activeFlash.countryListChange.addedCountries?.length ? ` · ${activeFlash.countryListChange.addedCountries.length} ajouté(s)` : ""}
+                      </p>
+                      <details className="mt-1 text-rose-100/80">
+                        <summary className="cursor-pointer w-fit">Voir les pays concernés</summary>
+                        <div className="pt-1 leading-relaxed">
+                          {activeFlash.countryListChange.removedCountries?.length ? (
+                            <p>Retirés : {activeFlash.countryListChange.removedCountries.join(", ")}</p>
+                          ) : null}
+                          {activeFlash.countryListChange.addedCountries?.length ? (
+                            <p>Ajoutés : {activeFlash.countryListChange.addedCountries.join(", ")}</p>
+                          ) : null}
+                          {!activeFlash.countryListChange.removedCountries?.length && !activeFlash.countryListChange.addedCountries?.length ? (
+                            <p>Concernés : {activeFlash.countryListChange.countries.join(", ")}</p>
+                          ) : null}
+                        </div>
+                      </details>
+                    </div>
+                  )}
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 flex-wrap flex-shrink-0 self-end lg:self-center">
+              <div className={`${isMobileFlashActionsOpen ? "flex" : "hidden"} items-center gap-2 flex-wrap flex-shrink-0 self-end lg:self-center lg:flex`}>
                 {/* Boutons révélés uniquement au survol de la souris sur le bandeau */}
-                <div className="flex items-center gap-1.5 flex-wrap opacity-0 pointer-events-none group-hover/flash:opacity-100 group-hover/flash:pointer-events-auto group-focus-within/flash:opacity-100 group-focus-within/flash:pointer-events-auto transition-all duration-200">
+                <div className={`items-center gap-1.5 flex-wrap transition-all duration-200 ${isMobileFlashActionsOpen ? "flex opacity-100 pointer-events-auto" : "hidden"} lg:flex lg:opacity-0 lg:pointer-events-none lg:group-hover/flash:opacity-100 lg:group-hover/flash:pointer-events-auto lg:group-focus-within/flash:opacity-100 lg:group-focus-within/flash:pointer-events-auto`}>
                   {(activeFlash.openAccessUrl || activeFlash.url) && (
                     <Button
                       variant="ghost"
@@ -1955,18 +2023,12 @@ export default function DashboardPage() {
                       variant="ghost"
                       size="sm"
                       disabled={matrixConfigLoading || savingCountryListKey === activeFlash.countryListChange.key || activeFlashMentionAlreadySaved}
-                      onClick={() => void addCountryListNotesToMatrix(activeFlash)}
+                      onClick={() => handleRequestCountryListNote(activeFlash)}
                       className="h-8 text-xs font-bold text-violet-200 hover:text-white hover:bg-violet-500/20 rounded-xl gap-1.5"
                       title="Ajouter la mention au paramètre Pays de la matrice des risques"
                     >
                       <PlusCircle className="h-3.5 w-3.5" />
-                      {matrixConfigLoading
-                        ? "Chargement…"
-                        : savingCountryListKey === activeFlash.countryListChange.key
-                          ? "Enregistrement…"
-                          : activeFlashMentionAlreadySaved
-                            ? "Mention ajoutée"
-                            : "+ Mention Matrice"}
+                      {countryListMatrixButtonLabel}
                     </Button>
                   )}
                   <Button
@@ -2012,8 +2074,40 @@ export default function DashboardPage() {
                 </div>
                 <button
                   onClick={() => handleDismissFlash(activeFlash.id)}
-                  className="p-1.5 text-rose-300/70 hover:text-white hover:bg-white/10 rounded-lg transition-colors ml-1"
+                  className="hidden lg:block p-1.5 text-rose-300/70 hover:text-white hover:bg-white/10 rounded-lg transition-colors ml-1"
                   title={activeFlash.countryListChange ? "Masquer cette annonce de liste" : "Masquer cette notification flash"}
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="lg:hidden flex items-center gap-2 flex-wrap">
+                {activeFlash.countryListChange && activeFlashCountryNames.length > 0 && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={matrixConfigLoading || savingCountryListKey === activeFlash.countryListChange.key || activeFlashMentionAlreadySaved}
+                    onClick={() => handleRequestCountryListNote(activeFlash)}
+                    className="h-8 text-[11px] font-bold text-violet-100 bg-violet-500/15 hover:text-white hover:bg-violet-500/30 rounded-xl gap-1.5"
+                    title="Ajouter la mention au paramètre Pays de la matrice des risques"
+                  >
+                    <PlusCircle className="h-3.5 w-3.5" />
+                    {countryListMatrixButtonLabel}
+                  </Button>
+                )}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setIsMobileFlashActionsOpen(value => !value)}
+                  className="h-8 text-[11px] font-bold text-rose-100 hover:text-white hover:bg-white/10 rounded-xl gap-1.5"
+                  aria-expanded={isMobileFlashActionsOpen}
+                >
+                  Autres actions <ChevronDown className={`h-3.5 w-3.5 transition-transform ${isMobileFlashActionsOpen ? "rotate-180" : ""}`} />
+                </Button>
+                <button
+                  onClick={() => handleDismissFlash(activeFlash.id)}
+                  className="ml-auto p-1.5 text-rose-200 hover:text-white hover:bg-white/10 rounded-lg transition-colors"
+                  title={activeFlash.countryListChange ? "Masquer cette annonce de liste" : "Masquer cette notification flash"}
+                  aria-label="Masquer le bandeau"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -3999,6 +4093,108 @@ export default function DashboardPage() {
         )}
 
       </div>
+
+      <Dialog
+        open={isCountryListNoteDialogOpen}
+        onOpenChange={(open) => {
+          setIsCountryListNoteDialogOpen(open);
+          if (!open) {
+            setCountryListNoteDialogItem(null);
+            setSelectedCountryListNames([]);
+          }
+        }}
+      >
+        <DialogContent className="max-w-lg max-h-[85vh] flex flex-col">
+          <DialogHeader>
+            <DialogTitle>Sélectionner les pays à mentionner</DialogTitle>
+            <DialogDescription>
+              Tous les pays détectés sont sélectionnés. Décochez ceux que vous ne souhaitez pas ajouter à la matrice.
+            </DialogDescription>
+          </DialogHeader>
+          {countryListNoteDialogItem?.countryListChange && (
+            <>
+              <div className="flex items-center justify-between gap-3 border-b pb-3">
+                <span className="text-xs text-muted-foreground">
+                  {selectedCountryListNames.length} sur {countryListNoteDialogCountries.length} pays sélectionnés
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setSelectedCountryListNames(
+                    selectedCountryListNames.length === countryListNoteDialogCountries.length
+                      ? []
+                      : countryListNoteDialogCountries
+                  )}
+                >
+                  {selectedCountryListNames.length === countryListNoteDialogCountries.length ? "Tout désélectionner" : "Tout sélectionner"}
+                </Button>
+              </div>
+              <div className="max-h-[45vh] overflow-y-auto space-y-1 py-2">
+                {countryListNoteDialogCountries.map(countryName => {
+                  const item = countryListNoteDialogItem!;
+                  const noteKey = getCountryListNoteKey(item, countryName);
+                  const alreadySaved = getCountryListNotesForCountry(countryName).some(note => note.key === noteKey);
+                  const isSelected = selectedCountryListNames.includes(countryName);
+                  return (
+                    <label
+                      key={countryName}
+                      className="flex cursor-pointer items-start gap-3 rounded-lg border p-3 hover:bg-muted/50"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => setSelectedCountryListNames(current =>
+                          isSelected
+                            ? current.filter(name => name !== countryName)
+                            : [...current, countryName]
+                        )}
+                        className="mt-0.5 h-4 w-4 accent-violet-600"
+                      />
+                      <span className="min-w-0 flex-1 text-sm font-medium">{countryName}</span>
+                      <span className="text-[10px] text-muted-foreground">
+                        {getCountryListActionForCountry(item, countryName) === "removed"
+                          ? "Retiré de la liste"
+                          : getCountryListActionForCountry(item, countryName) === "added"
+                            ? "Ajouté à la liste"
+                            : "Mise à jour"}
+                        {alreadySaved ? " · Déjà ajouté" : ""}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+              <div className="flex justify-end gap-2 border-t pt-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setIsCountryListNoteDialogOpen(false)}
+                >
+                  Annuler
+                </Button>
+                <Button
+                  type="button"
+                  disabled={selectedCountryListNames.length === 0 || matrixConfigLoading || savingCountryListKey === countryListNoteDialogItem.countryListChange.key}
+                  onClick={async () => {
+                    const item = countryListNoteDialogItem;
+                    if (!item?.countryListChange) return;
+                    const saved = await addCountryListNotesToMatrix(item, selectedCountryListNames);
+                    if (saved) {
+                      setIsCountryListNoteDialogOpen(false);
+                      setCountryListNoteDialogItem(null);
+                      setSelectedCountryListNames([]);
+                    }
+                  }}
+                >
+                  {savingCountryListKey === countryListNoteDialogItem.countryListChange.key
+                    ? "Enregistrement…"
+                    : `Ajouter ${selectedCountryListNames.length} mention(s)`}
+                </Button>
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
 
       <CreateActionAndDeadlineModal
         open={flashActionModalOpen}
