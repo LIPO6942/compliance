@@ -1012,12 +1012,12 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             const pageUrl = `${pdfUrl}#page=${hit.page}`;
             const excerpt = hit.snippets.slice(0, 2).join(' … ');
             const text = normalizeComplianceSearchText(excerpt);
-            const sector = /assurance|réassurance|bancassurance|cga|تأمين|التأمين/.test(text)
+            const sector = /assurance|réassurance|bancassurance|cga|تامين|التامين/.test(text)
                 ? 'assurance' as const
                 : 'autre' as const;
             return {
                 id: `jort:${hit.year}:${issueNumber}:${hit.language}:p${hit.page}`,
-                title: `JORT ${issueLabel} — extrait réglementaire lié à la conformité des assurances (p. ${hit.page})`,
+                title: `JORT ${issueLabel} — extrait de veille réglementaire (p. ${hit.page})`,
                 date: detectionDate,
                 source: 'JORT',
                 description: `Extrait détecté automatiquement par l’API JORT dans le numéro ${issueLabel}, page ${hit.page} (${hit.language === 'ar' ? 'texte arabe' : 'texte français'}). Thème repéré : ${hit.labels.join(', ')}. La date affichée correspond à la détection de l’édition; la date officielle et le texte intégral sont consultables dans le PDF. Extrait indexé : ${excerpt}`,
