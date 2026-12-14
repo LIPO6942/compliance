@@ -884,7 +884,9 @@ function extractJortRelevantExcerpt(contentHtml: string, title: string): string 
     const semanticBlocks = Array.from(contentHtml.matchAll(/<(p|li|h[2-6]|td|blockquote)\b[^>]*>([\s\S]*?)<\/\1>/gi))
         .map(match => jortHtmlToText(match[2]))
         .filter(text => text.length >= 24);
-    const fullText = semanticBlocks.length > 0 ? semanticBlocks.join(' ') : jortHtmlToText(contentHtml);
+    const normalized = jortHtmlToText(contentHtml);
+    const semanticText = semanticBlocks.join(' ');
+    const fullText = semanticText ? semanticText + ' ' + normalized : normalized;
     if (!isInsuranceComplianceText(title, fullText)) return null;
 
     const relevantBlocks = semanticBlocks.filter(text => isInsuranceComplianceText('', text));
@@ -894,7 +896,6 @@ function extractJortRelevantExcerpt(contentHtml: string, title: string): string 
         return excerpt.length > 3200 ? `${excerpt.slice(0, 3197).trimEnd()}…` : excerpt;
     }
 
-    const normalized = jortHtmlToText(contentHtml);
     const keywords = [
         'التأمين', 'تأمين', 'مؤسسات التأمين', 'المؤمن لهم', 'غسل الأموال', 'تبييض الأموال',
         'تمويل الإرهاب', 'لجنة التحاليل المالية', 'البنك المركزي', 'حماية المعطيات', 'المعطيات الشخصية',
