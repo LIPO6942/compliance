@@ -2030,7 +2030,7 @@ export default function DashboardPage() {
                       </Badge>
                     )}
                     <span className="text-[10px] text-rose-200/80 font-medium">
-                      Publié le {format(parseISO(activeFlash.date), 'dd MMMM yyyy', { locale: fr })}
+                      {activeFlash.source === 'JORT' ? 'Détecté le' : 'Publié le'} {format(parseISO(activeFlash.date), 'dd MMMM yyyy', { locale: fr })}
                     </span>
                   </div>
                   <h4
