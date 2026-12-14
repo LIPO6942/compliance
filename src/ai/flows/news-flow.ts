@@ -920,12 +920,12 @@ async function fetchJortArchivePage(url: string): Promise<string> {
             signal: AbortSignal.timeout(8000),
         });
         if (!response.ok) {
-            console.warn(\`[NEWS FLOW] JORT HTTP \${response.status} for \${url}\`);
+            console.warn(`[NEWS FLOW] JORT HTTP ${response.status} for ${url}`);
             return '';
         }
         return await response.text();
     } catch (error) {
-        console.warn(\`[NEWS FLOW] JORT archive page failed (\${url}):\`, error);
+        console.warn(`[NEWS FLOW] JORT archive page failed (${url}):`, error);
         return '';
     }
 }
@@ -967,7 +967,7 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             ? collectIssueUrls(latestHtml, JORT_LATEST_ISSUE_INDEX_URL)
             : [];
         if (issueUrls.length === 0) {
-            const archiveUrl = \`https://jort.tn/ar/browse/journal-officiel/\${new Date().getFullYear()}/\`;
+            const archiveUrl = `https://jort.tn/ar/browse/journal-officiel/${new Date().getFullYear()}/`;
             const archiveHtml = await fetchJortArchivePage(archiveUrl);
             issueUrls = archiveHtml ? collectIssueUrls(archiveHtml, archiveUrl) : [];
         }
