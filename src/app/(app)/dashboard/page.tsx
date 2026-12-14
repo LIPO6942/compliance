@@ -3276,7 +3276,7 @@ export default function DashboardPage() {
                               {format(parseISO(item.date), 'dd MMM', { locale: fr })}
                             </span>
                           </div>
-                          <div className="flex items-center gap-0.5 opacity-0 group-hover/item:opacity-100 transition-all">
+                          <div className="flex items-center gap-0.5 opacity-100 sm:opacity-0 sm:group-hover/item:opacity-100 sm:focus-within:opacity-100 transition-all">
                             <Button
                               variant="ghost"
                               size="icon"
