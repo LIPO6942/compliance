@@ -995,7 +995,7 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             const yearIssueMatch = document.url.match(/\/(20\d{2})\/(\d{1,3})\//);
             const issueLabel = yearIssueMatch ? `JORT ${yearIssueMatch[2]} (${yearIssueMatch[1]})` : 'JORT';
             const articleReferences = Array.from(new Set(
-                Array.from(excerpt.matchAll(/(?:^|\\s)الفصل\\s*(\\d{1,3})\\s*[-–—]/g), match => match[1])
+                Array.from(excerpt.matchAll(/(?:^|\s)الفصل\s*(\d{1,3})\s*[-–—]/g), match => match[1])
             ));
             const articleSummary = articleReferences.length > 0
                 ? `Articles concernés repérés : ${articleReferences.join(', ')}. `
