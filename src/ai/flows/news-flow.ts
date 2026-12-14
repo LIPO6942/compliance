@@ -1082,14 +1082,6 @@ function getVerifiedCurrentJortFinanceLaw(): NewsItem | null {
     };
 }
 
-async function fetchFromJortLatestIssuesWithBackfill(): Promise<NewsItem[]> {
-    const items = await fetchFromJortLatestIssues();
-    const verifiedFinanceLaw = getVerifiedCurrentJortFinanceLaw();
-    if (verifiedFinanceLaw && !items.some(item => item.url === verifiedFinanceLaw.url || item.id === verifiedFinanceLaw.id)) {
-        items.unshift(verifiedFinanceLaw);
-    }
-    return items;
-}
 
 // Index global temporaire par requête des PDF officiels gratuits (CGA / CTAF) pour le recoupement avec Juridoc.tn
 interface OfficialFreeDocRef {
@@ -1870,7 +1862,11 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
 
     const sourceFetchers: { name: string; fn: () => Promise<NewsItem[]> }[] = [
         { name: 'Juridoc.tn Assurances', fn: fetchFromJuridocAssurances },
-        { name: 'JORT — numéros récents en arabe', fn: fetchFromJortLatestIssuesWithBackfill },
+        { name: 'JORT — numéros récents en arabe', fn: fetchFromJortLatestIssues },
+        { name: 'JORT — rattrapage vérifié n°118 (manuel)', fn: async () => {
+            const item = getVerifiedCurrentJortFinanceLaw();
+            return item ? [item] : [];
+        } },
         { name: 'JORT — sources de repli', fn: fetchFromJortJuridocLegacy },
         { name: 'CGA Officiel', fn: async () => (await cgaTask).items },
         { name: 'CTAF Officiel', fn: async () => (await ctafTask).items },
