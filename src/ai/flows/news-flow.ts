@@ -1821,8 +1821,7 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
 
     const sourceFetchers: { name: string; fn: () => Promise<NewsItem[]> }[] = [
         { name: 'Juridoc.tn Assurances', fn: fetchFromJuridocAssurances },
-        { name: 'JORT — numéros récents en arabe', fn: fetchFromJortLatestIssues },
-        { name: 'JORT — sources de repli', fn: fetchFromJortJuridocLegacy },
+        { name: 'JORT — dernier numéro (API arabe/français)', fn: fetchFromJortLatestIssues },
         { name: 'CGA Officiel', fn: async () => (await cgaTask).items },
         { name: 'CTAF Officiel', fn: async () => (await ctafTask).items },
         { name: 'Google News TN', fn: fetchFromGoogleNewsRSS },
