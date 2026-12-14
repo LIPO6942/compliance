@@ -153,7 +153,8 @@ function isInsuranceComplianceText(title: string, description: string = ''): boo
         'تأمين', 'التأمين', 'تأمينات', 'مؤسسات التأمين', 'المؤمن لهم', 'الهيئة العامة للتأمين',
         'الامتثال', 'غسل الأموال', 'تبييض الأموال', 'مكافحة غسل الأموال', 'تمويل الإرهاب',
         'مكافحة تمويل الإرهاب', 'لجنة التحاليل المالية', 'تجميد الأموال', 'المعطيات الشخصية',
-        'حماية المعطيات الشخصية', 'البنك المركزي التونسي', 'قانون التأمين', 'مجلة التأمين'
+        'حماية المعطيات الشخصية', 'البنك المركزي التونسي', 'قانون التأمين', 'مجلة التأمين',
+        'مكافحة الفساد', 'جرائم مالية', 'الجرائم المالية', 'التدقيق الداخلي', 'الحوكمة', 'الرشوة'
     ];
     return relevantKeywords.some(kw => text.includes(kw));
 }
@@ -908,8 +909,8 @@ async function fetchJortArchivePage(url: string): Promise<string> {
     try {
         const response = await fetch(url, {
             headers: { 'User-Agent': 'Mozilla/5.0 (compatible; ComplianceNewsBot/1.0)', Accept: 'text/html,application/xhtml+xml' },
-            cache: 'no-store',
-            signal: AbortSignal.timeout(7000),
+            next: { revalidate: 900 },
+            signal: AbortSignal.timeout(2500),
         });
         return response.ok ? await response.text() : '';
     } catch (error) {
@@ -937,11 +938,20 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             .filter(url => {
                 try { return ['jort.tn', 'www.jort.tn'].includes(new URL(url).hostname) && issueRegex.test(new URL(url).pathname); } catch { return false; }
             })))
-            .sort((left, right) => right.localeCompare(left, 'en'))
+            .sort((left, right) => {
+                const getIssue = (url: string) => {
+                    const parts = new URL(url).pathname.split('/').filter(Boolean);
+                    return { year: Number(parts[parts.length - 2]), issue: Number(parts[parts.length - 1]) };
+                };
+                const leftIssue = getIssue(left);
+                const rightIssue = getIssue(right);
+                return rightIssue.year - leftIssue.year || rightIssue.issue - leftIssue.issue;
+            })
             .slice(0, 3);
         if (issueUrls.length === 0) return [];
 
-        const issuePages = await Promise.all(issueUrls.map(async url => ({ url, html: await fetchJortArchivePage(url) })));
+        const previousIssuePages = await Promise.all(issueUrls.slice(1).map(async url => ({ url, html: await fetchJortArchivePage(url) })));
+        const issuePages = [{ url: issueUrls[0], html: latestHtml }, ...previousIssuePages];
         const documentLinks = new Map<string, { url: string; issueUrl: string; date: string }>();
         for (const issue of issuePages) {
             if (!issue.html) continue;
