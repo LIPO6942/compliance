@@ -2076,6 +2076,11 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
     const sortChronoWithRecentFlash = (a: NewsItem, b: NewsItem) => {
         const dateA = new Date(a.date).getTime() || 0;
         const dateB = new Date(b.date).getTime() || 0;
+        const recentJortA = a.source === 'JORT' && (nowMs - dateA) <= recentFlashWindowMs ? 1 : 0;
+        const recentJortB = b.source === 'JORT' && (nowMs - dateB) <= recentFlashWindowMs ? 1 : 0;
+        if (recentJortB !== recentJortA) {
+            return recentJortB - recentJortA;
+        }
         const recentFlashA = a.isFlash && (nowMs - dateA) <= recentFlashWindowMs ? 1 : 0;
         const recentFlashB = b.isFlash && (nowMs - dateB) <= recentFlashWindowMs ? 1 : 0;
         if (recentFlashB !== recentFlashA) {
