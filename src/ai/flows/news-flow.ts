@@ -865,7 +865,7 @@ type JortSearchResponse = {
     results?: JortSearchResult[];
 };
 
-async function fetchJortJson<T>(url: string, label: string): Promise<T | null> {
+async function fetchJortJson<T>(url: string, label: string, timeoutMs = 7000): Promise<T | null> {
     try {
         const response = await fetch(url, {
             headers: {
@@ -873,7 +873,7 @@ async function fetchJortJson<T>(url: string, label: string): Promise<T | null> {
                 'Accept': 'application/json',
             },
             cache: 'no-store',
-            signal: AbortSignal.timeout(7000),
+            signal: AbortSignal.timeout(timeoutMs),
         });
         if (!response.ok) {
             console.warn(`[NEWS FLOW] JORT ${label} HTTP ${response.status}.`);
@@ -901,32 +901,7 @@ function getTunisDate(isoTimestamp?: string): string {
 
 async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
     try {
-        // jort.tn protège ses pages HTML contre les requêtes Vercel (403).
-        // Ces endpoints de données publics exposent l'index des numéros et la recherche plein texte.
-        const index = await fetchJortJson<JortIndexData>(JORT_DATA_INDEX_URL, 'index des numéros');
-        const issueCounts = index?.collections?.find(collection => collection.id === 'journal-officiel')?.years;
-        if (!issueCounts) {
-            console.warn('[NEWS FLOW] JORT: index du Journal Officiel illisible; recherche ignorée pour éviter le rattrapage d’anciennes éditions.');
-            return [];
-        }
-
-        const latestYearEntry = Object.entries(issueCounts)
-            .map(([year, counts]) => ({
-                year: Number(year),
-                issue: Math.max(Number(counts.ar || 0), Number(counts.fr || 0)),
-            }))
-            .filter(entry => entry.year > 0 && entry.issue > 0 && entry.year <= new Date().getFullYear())
-            .sort((left, right) => right.year - left.year)[0];
-        if (!latestYearEntry) {
-            console.warn('[NEWS FLOW] JORT: aucun numéro courant déclaré dans l’index.');
-            return [];
-        }
-
-        const latestYear = latestYearEntry.year;
-        const latestIssue = latestYearEntry.issue;
-        const issueLabel = `n°${String(latestIssue).padStart(3, '0')} (${latestYear})`;
-        const detectionDate = getTunisDate(index.generated_at);
-
+        const currentYear = new Date().getFullYear();
         const queries: Array<{ language: 'ar' | 'fr'; query: string; label: string }> = [
             { language: 'ar', query: 'التأمين', label: 'assurance' },
             { language: 'ar', query: 'غسل الأموال', label: 'lutte contre le blanchiment' },
@@ -939,21 +914,94 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             { language: 'fr', query: 'données personnelles', label: 'données personnelles' },
         ];
 
-        const searchResponses = await Promise.allSettled(queries.map(async query => {
+        // Lancer les deux accès en parallèle : l'index peut expirer depuis Vercel alors que l'API de recherche répond.
+        const indexPromise = fetchJortJson<JortIndexData>(JORT_DATA_INDEX_URL, 'index des numéros');
+        const searchPromise = Promise.allSettled(queries.map(async query => {
             const params = new URLSearchParams({
                 q: query.query,
                 collection: 'journal-officiel',
                 lang: query.language,
-                year: String(latestYear),
+                year: String(currentYear),
                 sort: 'newest',
                 limit: '100',
             });
             const response = await fetchJortJson<JortSearchResponse>(
-                `${JORT_SEARCH_API_URL}?${params.toString()}`,
-                `recherche ${query.language.toUpperCase()}`
+                JORT_SEARCH_API_URL + '?' + params.toString(),
+                'recherche ' + query.language.toUpperCase() + ' (' + query.label + ')'
             );
             return { query, results: response?.results || [] };
         }));
+        const [index, searchResponses] = await Promise.all([indexPromise, searchPromise]);
+
+        const indexYears = index?.collections?.find(collection => collection.id === 'journal-officiel')?.years;
+        const indexIssueEntry = Object.entries(indexYears || {})
+            .map(([year, counts]) => ({
+                year: Number(year),
+                issue: Math.max(Number(counts.ar || 0), Number(counts.fr || 0)),
+            }))
+            .filter(entry => entry.year === currentYear && entry.issue > 0)
+            .sort((left, right) => right.issue - left.issue)[0];
+
+        const toWesternDigits = (value: string) => value
+            .replace(/[٠-٩]/g, digit => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)))
+            .replace(/[۰-۹]/g, digit => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)));
+        const validHits: Array<{
+            query: { language: 'ar' | 'fr'; query: string; label: string };
+            year: number;
+            issue: number;
+            page: number;
+            language: 'ar' | 'fr';
+            snippet: string;
+        }> = [];
+
+        searchResponses.forEach(response => {
+            if (response.status !== 'fulfilled') return;
+            const { query, results } = response.value;
+            results.forEach(result => {
+                const resultYear = Number(toWesternDigits(String(result.year || '')));
+                const resultIssue = Number(toWesternDigits(String(result.issue || '')).replace(/\D/g, ''));
+                const page = Number(toWesternDigits(String(result.page || '')));
+                const language: 'ar' | 'fr' = result.language === 'fr' ? 'fr' : query.language;
+                const snippet = decodeHtmlEntities(result.snippet || '');
+                if (result.collection !== 'journal-officiel'
+                    || resultYear !== currentYear
+                    || !Number.isFinite(resultIssue)
+                    || resultIssue < 1
+                    || !Number.isFinite(page)
+                    || page < 1
+                    || !snippet
+                    || !isInsuranceComplianceText('', snippet)
+                    || isIrrelevantNoise('JORT', snippet)) return;
+                validHits.push({ query, year: resultYear, issue: resultIssue, page, language, snippet });
+            });
+        });
+
+        const latestSearchHit = [...validHits].sort((left, right) =>
+            right.year - left.year || right.issue - left.issue
+        )[0];
+        let latestIssueEntry: { year: number; issue: number; source: 'index' | 'search-api' } | null =
+            indexIssueEntry ? { ...indexIssueEntry, source: 'index' } : null;
+        if (latestSearchHit && (!latestIssueEntry
+            || latestSearchHit.year > latestIssueEntry.year
+            || (latestSearchHit.year === latestIssueEntry.year && latestSearchHit.issue > latestIssueEntry.issue))) {
+            latestIssueEntry = { year: latestSearchHit.year, issue: latestSearchHit.issue, source: 'search-api' };
+        }
+
+        if (!latestIssueEntry) {
+            console.warn('[NEWS FLOW] JORT : aucun numéro courant ni résultat pertinent trouvé par l’API pour ' + currentYear + '.');
+            return [];
+        }
+
+        const latestYear = latestIssueEntry.year;
+        const latestIssue = latestIssueEntry.issue;
+        const issueNumber = String(latestIssue).padStart(3, '0');
+        const issueLabel = 'n°' + issueNumber + ' (' + latestYear + ')';
+        const detectionDate = getTunisDate(index?.generated_at);
+        if (latestIssueEntry.source === 'search-api') {
+            console.warn('[NEWS FLOW] JORT index indisponible; dernier numéro pertinent obtenu directement par l’API de recherche : ' + issueLabel + '.');
+        } else {
+            console.log('[NEWS FLOW] JORT — index public : dernier numéro ' + issueLabel + '.');
+        }
 
         const pageHits = new Map<string, {
             year: number;
@@ -964,63 +1012,50 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             labels: string[];
         }>();
 
-        searchResponses.forEach(response => {
-            if (response.status !== 'fulfilled') return;
-            const { query, results } = response.value;
-            results.forEach(result => {
-                const resultYear = Number(result.year);
-                const resultIssue = Number(String(result.issue || '').replace(/\D/g, ''));
-                const page = Number(result.page);
-                const language = result.language === 'fr' ? 'fr' : query.language;
-                const snippet = decodeHtmlEntities(result.snippet || '');
-                if (result.collection !== 'journal-officiel'
-                    || resultYear !== latestYear
-                    || resultIssue !== latestIssue
-                    || !Number.isFinite(page)
-                    || !snippet
-                    || !isInsuranceComplianceText('', snippet)
-                    || isIrrelevantNoise('JORT', snippet)) return;
-
-                const key = `${resultYear}:${resultIssue}:${page}`;
+        validHits
+            .filter(hit => hit.year === latestYear && hit.issue === latestIssue)
+            .forEach(hit => {
+                const key = hit.year + ':' + hit.issue + ':' + hit.page;
                 const existing = pageHits.get(key);
                 if (!existing) {
                     pageHits.set(key, {
-                        year: resultYear,
-                        issue: resultIssue,
-                        page,
-                        language,
-                        snippets: [snippet],
-                        labels: [query.label],
+                        year: hit.year,
+                        issue: hit.issue,
+                        page: hit.page,
+                        language: hit.language,
+                        snippets: [hit.snippet],
+                        labels: [hit.query.label],
                     });
                     return;
                 }
 
-                if (!existing.labels.includes(query.label)) existing.labels.push(query.label);
-                if (language === existing.language) {
-                    if (!existing.snippets.includes(snippet) && existing.snippets.length < 3) existing.snippets.push(snippet);
-                } else if (language === 'ar' && existing.language !== 'ar') {
-                    // Le texte arabe est la version de référence; ne pas créer un doublon français pour la même page.
+                if (!existing.labels.includes(hit.query.label)) existing.labels.push(hit.query.label);
+                if (hit.language === existing.language) {
+                    if (!existing.snippets.includes(hit.snippet) && existing.snippets.length < 3) existing.snippets.push(hit.snippet);
+                } else if (hit.language === 'ar' && existing.language !== 'ar') {
+                    // Garder le texte arabe comme référence sans dupliquer la page française.
                     existing.language = 'ar';
-                    existing.snippets = [snippet];
+                    existing.snippets = [hit.snippet];
                 }
             });
-        });
 
         const items = Array.from(pageHits.values()).map((hit): NewsItem => {
-            const issueNumber = String(hit.issue).padStart(3, '0');
-            const pdfUrl = `https://lake.jort.tn/journal-officiel/${hit.language}/${hit.year}/${issueNumber}.pdf`;
-            const pageUrl = `${pdfUrl}#page=${hit.page}`;
+            const issueNo = String(hit.issue).padStart(3, '0');
+            const pdfUrl = 'https://lake.jort.tn/journal-officiel/' + hit.language + '/' + hit.year + '/' + issueNo + '.pdf';
+            const pageUrl = pdfUrl + '#page=' + hit.page;
             const excerpt = hit.snippets.slice(0, 2).join(' … ');
             const text = normalizeComplianceSearchText(excerpt);
             const sector = /assurance|réassurance|bancassurance|cga|تامين|التامين/.test(text)
                 ? 'assurance' as const
                 : 'autre' as const;
             return {
-                id: `jort:${hit.year}:${issueNumber}:${hit.language}:p${hit.page}`,
-                title: `JORT ${issueLabel} — extrait de veille réglementaire (p. ${hit.page})`,
+                id: 'jort:' + hit.year + ':' + issueNo + ':' + hit.language + ':p' + hit.page,
+                title: 'JORT ' + issueLabel + ' — extrait de veille réglementaire (p. ' + hit.page + ')',
                 date: detectionDate,
                 source: 'JORT',
-                description: `Extrait détecté automatiquement par l’API JORT dans le numéro ${issueLabel}, page ${hit.page} (${hit.language === 'ar' ? 'texte arabe' : 'texte français'}). Thème repéré : ${hit.labels.join(', ')}. La date affichée correspond à la détection de l’édition; la date officielle et le texte intégral sont consultables dans le PDF. Extrait indexé : ${excerpt}`,
+                description: 'Extrait détecté automatiquement par l’API JORT dans le numéro ' + issueLabel + ', page ' + hit.page
+                    + ' (' + (hit.language === 'ar' ? 'texte arabe' : 'texte français') + '). Thème repéré : '
+                    + hit.labels.join(', ') + '. La date affichée correspond à la détection de l’édition; la date officielle et le texte intégral sont consultables dans le PDF. Extrait indexé : ' + excerpt,
                 url: pageUrl,
                 openAccessUrl: pageUrl,
                 openAccessLabel: 'PDF JORT — ouvrir à la page détectée',
@@ -1032,15 +1067,13 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             };
         });
 
-        console.log(`[NEWS FLOW] JORT — index public : dernier numéro ${issueLabel}.`);
-        console.log(`[NEWS FLOW] JORT — API arabe/française : ${items.length} pages pertinentes détectées dans le dernier numéro.`);
+        console.log('[NEWS FLOW] JORT — API arabe/française : ' + items.length + ' pages pertinentes détectées dans le dernier numéro ' + issueLabel + '.');
         return items;
     } catch (error) {
         console.error('[NEWS FLOW] Error in fetchFromJortLatestIssues:', error);
         return [];
     }
 }
-
 
 // Index global temporaire par requête des PDF officiels gratuits (CGA / CTAF) pour le recoupement avec Juridoc.tn
 interface OfficialFreeDocRef {
