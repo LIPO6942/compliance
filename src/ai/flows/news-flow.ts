@@ -1945,7 +1945,7 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
         const flashType = isFlash ? (item.flashType || detectedFlash.flashType) : undefined;
 
         if (isFlash) {
-            isTunisiaRelated = true;
+            if (!hasExplicitForeignCountry) isTunisiaRelated = true;
             score += (24 * 60 * 60 * 1000 * 90);
         }
 
