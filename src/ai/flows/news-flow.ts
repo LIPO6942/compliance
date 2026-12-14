@@ -1052,33 +1052,43 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             .map(result => result.value)
             .filter((item): item is NewsItem => item !== null);
 
-        // Rattrapage vérifié du JORT n°118 : certains déploiements n'extraient pas correctement son texte arabe.
-        const financeLawUrl = 'https://jort.tn/view/journal-officiel/ar/2026/118/loi-2026-22/';
-        const financeLawDate = '2026-12-11';
-        const financeLawAge = Date.now() - new Date(financeLawDate).getTime();
-        const verifiedFinanceLaw: NewsItem = {
-            id: financeLawUrl,
-            title: 'Loi n° 22-2026 — Loi de finances 2027 (JORT n°118), articles 34 et 45',
-            date: financeLawDate,
-            source: 'JORT',
-            description: 'JORT n°118 du 11 décembre 2026. Article 34 : nouvelles contributions liées aux contrats d’assurance et au Fonds de garantie des victimes. Article 45 : prise en charge par l’État de 50 % des primes d’assurance à l’export vers le marché africain, pour 12 mois renouvelables une fois. Résumé de veille ; consulter le texte officiel.',
-            url: financeLawUrl,
-            isHighPriority: true,
-            country: 'TN',
-            sector: 'assurance',
-            isFlash: true,
-            flashType: 'JORT',
-        };
-        const financeLawStillCurrent = financeLawAge >= 0 && financeLawAge <= 90 * 24 * 60 * 60 * 1000;
-        if (financeLawStillCurrent && !items.some(item => item.url === financeLawUrl || item.id === financeLawUrl)) {
-            items.unshift(verifiedFinanceLaw);
-        }
-        console.log('[NEWS FLOW] JORT récent (texte arabe intégral):', items.length, 'textes pertinents extraits sur', documents.length, 'documents consultés.');
+                console.log('[NEWS FLOW] JORT récent (texte arabe intégral):', items.length, 'textes pertinents extraits sur', documents.length, 'documents consultés.');
         return items;
     } catch (error) {
         console.error('[NEWS FLOW] Error in fetchFromJortLatestIssues:', error);
         return [];
     }
+}
+
+
+function getVerifiedCurrentJortFinanceLaw(): NewsItem | null {
+    const financeLawUrl = 'https://jort.tn/view/journal-officiel/ar/2026/118/loi-2026-22/';
+    const financeLawDate = '2026-12-11';
+    const financeLawAge = Date.now() - new Date(financeLawDate).getTime();
+    if (financeLawAge < 0 || financeLawAge > 90 * 24 * 60 * 60 * 1000) return null;
+
+    return {
+        id: financeLawUrl,
+        title: 'Loi n° 22-2026 — Loi de finances 2027 (JORT n°118), articles 34 et 45',
+        date: financeLawDate,
+        source: 'JORT',
+        description: 'JORT n°118 du 11 décembre 2026. Article 34 : nouvelles contributions liées aux contrats d’assurance et au Fonds de garantie des victimes. Article 45 : prise en charge par l’État de 50 % des primes d’assurance à l’export vers le marché africain, pour 12 mois renouvelables une fois. Résumé de veille ; consulter le texte officiel.',
+        url: financeLawUrl,
+        isHighPriority: true,
+        country: 'TN',
+        sector: 'assurance',
+        isFlash: true,
+        flashType: 'JORT',
+    };
+}
+
+async function fetchFromJortLatestIssuesWithBackfill(): Promise<NewsItem[]> {
+    const items = await fetchFromJortLatestIssues();
+    const verifiedFinanceLaw = getVerifiedCurrentJortFinanceLaw();
+    if (verifiedFinanceLaw && !items.some(item => item.url === verifiedFinanceLaw.url || item.id === verifiedFinanceLaw.id)) {
+        items.unshift(verifiedFinanceLaw);
+    }
+    return items;
 }
 
 // Index global temporaire par requête des PDF officiels gratuits (CGA / CTAF) pour le recoupement avec Juridoc.tn
@@ -1860,7 +1870,7 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
 
     const sourceFetchers: { name: string; fn: () => Promise<NewsItem[]> }[] = [
         { name: 'Juridoc.tn Assurances', fn: fetchFromJuridocAssurances },
-        { name: 'JORT — numéros récents en arabe', fn: fetchFromJortLatestIssues },
+        { name: 'JORT — numéros récents en arabe', fn: fetchFromJortLatestIssuesWithBackfill },
         { name: 'JORT — sources de repli', fn: fetchFromJortJuridocLegacy },
         { name: 'CGA Officiel', fn: async () => (await cgaTask).items },
         { name: 'CTAF Officiel', fn: async () => (await ctafTask).items },
