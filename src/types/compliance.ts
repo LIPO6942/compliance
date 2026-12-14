@@ -247,6 +247,7 @@ export interface NewsItem {
   score?: number;
   isHighPriority?: boolean;
   originalTitle?: string;
+  originalDescription?: string;
   originalLanguage?: string;
   isTranslated?: boolean;
   country?: 'TN' | 'INTL' | string;
