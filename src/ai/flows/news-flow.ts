@@ -949,16 +949,33 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
                 const rightIssue = getIssue(right);
                 return rightIssue.year - leftIssue.year || rightIssue.issue - leftIssue.issue;
             })
-            .slice(0, 3);
+            .slice(0, 6);
         if (issueUrls.length === 0) return [];
 
-        // La page « dernier numéro » est un index, pas la page détaillée du numéro.
-        // Télécharger chaque page d'édition, y compris la plus récente, pour découvrir ses textes.
+        // L'index « dernier numéro » expose parfois directement les textes du JORT.
+        // Les récupérer d'abord évite de perdre la loi si la page détaillée du numéro est indisponible.
+        const documentLinks = new Map<string, { url: string; issueUrl: string; date: string }>();
+        const latestIssueUrl = issueUrls[0];
+        const latestIssuePath = new URL(latestIssueUrl).pathname.replace(/\/$/, '');
+        const latestIssueDate = extractJortIssueDate(latestHtml, latestIssueUrl);
+        for (const anchor of extractJortAnchors(latestHtml, JORT_LATEST_ISSUE_INDEX_URL)) {
+            try {
+                const parsed = new URL(anchor.url);
+                const path = parsed.pathname.replace(/\/$/, '');
+                if (!['jort.tn', 'www.jort.tn'].includes(parsed.hostname)
+                    || !path.startsWith(latestIssuePath + '/')
+                    || !/^\/view\/journal-officiel\/ar\/20\d{2}\/\d{1,3}\/[^/]+$/.test(path)) continue;
+                documentLinks.set(anchor.url, { url: anchor.url, issueUrl: latestIssueUrl, date: latestIssueDate });
+            } catch {
+                // Ignore links outside a valid JORT document page.
+            }
+        }
+
+        // Garder les pages d'édition pour couvrir aussi les numéros précédents.
         const issuePages = await Promise.all(issueUrls.map(async url => ({
             url,
             html: await fetchJortArchivePage(url),
         })));
-        const documentLinks = new Map<string, { url: string; issueUrl: string; date: string }>();
         for (const issue of issuePages) {
             if (!issue.html) continue;
             const issuePath = new URL(issue.url).pathname.replace(/\/$/, '');
@@ -1966,14 +1983,14 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
 
     // RÈGLE 1 : Dès qu'un texte concerne seulement les banques, NE PAS L'AFFICHER.
     // RÈGLE 2 : Exclure tout texte JORT sans lien avec la conformité / veille réglementaire des assurances.
-    // RÈGLE 3 : Écarter les archives antérieures à 2026 (sauf fin 2025/2026) pour garder un flux d'actualités récent.
+    // RÈGLE 3 : Garder le flux général récent, tout en conservant les textes JORT pertinents d'archives.
     const displayableNews = scoredNews.filter(item => {
         if (isIrrelevantNoise(item.title, item.description || '')) return false;
         if (isPureBankingOnly(item)) return false;
         if (isJortText(item.title, item.description || '', item.source) && !isInsuranceComplianceText(item.title, item.description || '')) {
             return false;
         }
-        if (item.date < '2026-01-01') {
+        if (item.date < '2026-01-01' && item.source !== 'JORT') {
             return false;
         }
         return true;
