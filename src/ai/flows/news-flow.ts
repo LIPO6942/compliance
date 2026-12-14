@@ -861,7 +861,7 @@ function extractJortAnchors(html: string, baseUrl: string): Array<{ url: string;
 function extractJortIssueDate(html: string, issueUrl: string): string {
     const text = jortHtmlToText(html).replace(/[٠-٩]/g, digit => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)));
     const monthNumbers: Record<string, string> = {
-        janvier: '01', janvier: '01', février: '02', fevrier: '02', mars: '03', avril: '04',
+        janvier: '01', février: '02', fevrier: '02', mars: '03', avril: '04',
         mai: '05', juin: '06', juillet: '07', août: '08', aout: '08', septembre: '09',
         octobre: '10', novembre: '11', décembre: '12', decembre: '12',
         جانفي: '01', فيفري: '02', مارس: '03', أفريل: '04', افريل: '04', ماي: '05', جوان: '06',
@@ -951,7 +951,7 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
                 try {
                     const parsed = new URL(anchor.url);
                     const path = parsed.pathname.replace(/\/$/, '');
-                    if (parsed.hostname !== 'jort.tn' || !path.startsWith(`${issuePath}/`) || path === issuePath) continue;
+                    if (!['jort.tn', 'www.jort.tn'].includes(parsed.hostname) || !path.startsWith(`${issuePath}/`) || path === issuePath) continue;
                     if (!/^\/view\/journal-officiel\/ar\/20\d{2}\/\d{1,3}\/[^/]+$/.test(path)) continue;
                     documentLinks.set(anchor.url, { url: anchor.url, issueUrl: issue.url, date: issueDate });
                 } catch {
