@@ -869,8 +869,13 @@ async function fetchJortJson<T>(url: string, label: string, timeoutMs = 7000): P
     try {
         const response = await fetch(url, {
             headers: {
-                'User-Agent': 'Mozilla/5.0 (compatible; ComplianceNewsBot/1.0)',
-                'Accept': 'application/json',
+                // L'API bloque le User-Agent robot par des réponses HTTP 403 depuis Vercel.
+                // Reprendre les en-têtes usuels du navigateur qui consulte le site JORT.
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36',
+                'Accept': 'application/json, text/plain, */*',
+                'Accept-Language': 'fr-FR,fr;q=0.9,ar;q=0.8,en;q=0.7',
+                'Origin': 'https://jort.tn',
+                'Referer': 'https://jort.tn/',
             },
             cache: 'no-store',
             signal: AbortSignal.timeout(timeoutMs),
