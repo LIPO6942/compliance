@@ -889,8 +889,9 @@ function extractJortRelevantExcerpt(contentHtml: string, title: string): string 
 
     const relevantBlocks = semanticBlocks.filter(text => isInsuranceComplianceText('', text));
     if (relevantBlocks.length > 0) {
-        let excerpt = relevantBlocks.slice(0, 5).join(' ');
-        return excerpt.length > 1800 ? `${excerpt.slice(0, 1797).trimEnd()}…` : excerpt;
+        // Garder assez de passages pour couvrir plusieurs articles de loi dans un même texte.
+        const excerpt = relevantBlocks.slice(0, 12).join(' ');
+        return excerpt.length > 3200 ? `${excerpt.slice(0, 3197).trimEnd()}…` : excerpt;
     }
 
     const normalized = jortHtmlToText(contentHtml);
@@ -950,8 +951,12 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             .slice(0, 3);
         if (issueUrls.length === 0) return [];
 
-        const previousIssuePages = await Promise.all(issueUrls.slice(1).map(async url => ({ url, html: await fetchJortArchivePage(url) })));
-        const issuePages = [{ url: issueUrls[0], html: latestHtml }, ...previousIssuePages];
+        // La page « dernier numéro » est un index, pas la page détaillée du numéro.
+        // Télécharger chaque page d'édition, y compris la plus récente, pour découvrir ses textes.
+        const issuePages = await Promise.all(issueUrls.map(async url => ({
+            url,
+            html: await fetchJortArchivePage(url),
+        })));
         const documentLinks = new Map<string, { url: string; issueUrl: string; date: string }>();
         for (const issue of issuePages) {
             if (!issue.html) continue;
@@ -989,7 +994,13 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
                 || extractJortPdfUrl(html, document.url);
             const yearIssueMatch = document.url.match(/\/(20\d{2})\/(\d{1,3})\//);
             const issueLabel = yearIssueMatch ? `JORT ${yearIssueMatch[2]} (${yearIssueMatch[1]})` : 'JORT';
-            const description = `Publication pertinente détectée dans le texte arabe du ${issueLabel}. Extrait automatique à confirmer sur le PDF du Journal Officiel : ${excerpt}`;
+            const articleReferences = Array.from(new Set(
+                Array.from(excerpt.matchAll(/(?:^|\\s)الفصل\\s*(\\d{1,3})\\s*[-–—]/g), match => match[1])
+            ));
+            const articleSummary = articleReferences.length > 0
+                ? `Articles concernés repérés : ${articleReferences.join(', ')}. `
+                : '';
+            const description = `Publication pertinente détectée dans le texte arabe du ${issueLabel}. ${articleSummary}Extrait automatique à confirmer sur le PDF du Journal Officiel : ${excerpt}`;
             const sector = isInsuranceComplianceText(title, excerpt) && /تأمين|assurance|cga/i.test(`${title} ${excerpt}`)
                 ? 'assurance' as const
                 : 'autre' as const;
