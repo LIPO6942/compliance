@@ -911,7 +911,7 @@ async function fetchJortArchivePage(url: string): Promise<string> {
         const response = await fetch(url, {
             headers: { 'User-Agent': 'Mozilla/5.0 (compatible; ComplianceNewsBot/1.0)', Accept: 'text/html,application/xhtml+xml' },
             next: { revalidate: 900 },
-            signal: AbortSignal.timeout(2500),
+            signal: AbortSignal.timeout(8000),
         });
         return response.ok ? await response.text() : '';
     } catch (error) {
@@ -961,7 +961,15 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
         for (const issue of issuePages) {
             if (!issue.html) continue;
             const issuePath = new URL(issue.url).pathname.replace(/\/$/, '');
-            const issueDate = extractJortIssueDate(issue.html, issue.url);
+            const pageIssueDate = extractJortIssueDate(issue.html, issue.url);
+            const issuePathParts = new URL(issue.url).pathname.split('/').filter(Boolean);
+            const issueYear = issuePathParts.length >= 2 ? issuePathParts[issuePathParts.length - 2] : '';
+            const fallbackIssueDate = issueYear ? issueYear + '-01-01' : '';
+            // L'index du dernier numéro fournit aussi sa date; l'utiliser si la page détaillée ne la donne pas.
+            const indexIssueDate = issue.url === issueUrls[0]
+                ? extractJortIssueDate(latestHtml, issue.url)
+                : pageIssueDate;
+            const issueDate = pageIssueDate === fallbackIssueDate ? indexIssueDate : pageIssueDate;
             for (const anchor of extractJortAnchors(issue.html, issue.url)) {
                 try {
                     const parsed = new URL(anchor.url);
@@ -1032,22 +1040,6 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
         return [];
     }
 }
-
-const fetchFromJortDirect = async (): Promise<NewsItem[]> => {
-    const [archiveItems, juridocItems] = await Promise.allSettled([
-        fetchFromJortLatestIssues(),
-        fetchFromJortJuridocLegacy(),
-    ]);
-    const merged = [
-        ...(archiveItems.status === 'fulfilled' ? archiveItems.value : []),
-        ...(juridocItems.status === 'fulfilled' ? juridocItems.value : []),
-    ];
-    const unique = new Map<string, NewsItem>();
-    for (const item of merged) {
-        if (item.url && !unique.has(item.url)) unique.set(item.url, item);
-    }
-    return Array.from(unique.values()).sort((left, right) => new Date(right.date).getTime() - new Date(left.date).getTime());
-};
 
 // Index global temporaire par requête des PDF officiels gratuits (CGA / CTAF) pour le recoupement avec Juridoc.tn
 interface OfficialFreeDocRef {
@@ -1315,6 +1307,42 @@ function enrichWithOpenAccessSource(item: NewsItem, freeDocs: OfficialFreeDocRef
     };
 }
 
+type ArabicNewsCountry = 'TN' | 'INTL' | 'EG' | 'DZ' | 'MA' | 'LY' | 'SA' | 'AE' | 'QA' | 'KW' | 'BH' | 'OM' | 'JO' | 'IQ' | 'LB' | 'SY' | 'YE' | 'SD' | 'MR' | 'PS' | 'SO' | 'DJ';
+
+const ARABIC_NEWS_COUNTRY_MARKERS: Array<{ country: Exclude<ArabicNewsCountry, 'TN' | 'INTL'>; pattern: RegExp }> = [
+    { country: 'EG', pattern: /\begypt(?:ian)?\b|egypte|égypt(?:ien|ienne)s?|مصر|المصري(?:ة|ين)?|القاهرة|الحكومة المصرية|مجلس الوزراء المصري/i },
+    { country: 'DZ', pattern: /\balgeria?n?\b|algérie|algérien(?:ne)?s?|الجزائر|جزائري|الجزائرية/i },
+    { country: 'MA', pattern: /\bmorocco|maroc(?:ain)?\b|المغرب|مغربي|الرباط/i },
+    { country: 'LY', pattern: /\blibya?n?\b|libye|libyen(?:ne)?s?|ليبيا|ليبي|طرابلس/i },
+    { country: 'SA', pattern: /\bsaudi(?: arabia)?\b|arabie saoudite|السعودية|السعودي|الرياض/i },
+    { country: 'AE', pattern: /\b(?:uae|united arab emirates)\b|émirats arabes|الإمارات|الامارات|الإماراتي|دبي|أبوظبي/i },
+    { country: 'QA', pattern: /\bqatar(?:i)?\b|قطر|قطري|الدوحة/i },
+    { country: 'KW', pattern: /\bkuwait(?:i)?\b|koweït|الكويت|كويتي/i },
+    { country: 'BH', pattern: /\bbahrain(?:i)?\b|bahreïn|البحرين|بحريني/i },
+    { country: 'OM', pattern: /\boman(?:i)?\b|oman\b|عمان|سلطنة عمان|مسقط/i },
+    { country: 'JO', pattern: /\bjordan(?:ian)?\b|jordanie|الأردن|اردن|أردني/i },
+    { country: 'IQ', pattern: /\biraq(?:i)?\b|irak|العراق|عراقي/i },
+    { country: 'LB', pattern: /\bleban(?:on|ese)\b|liban|لبنان|لبناني|بيروت/i },
+    { country: 'SY', pattern: /\bsyria?n?\b|syrie|سوريا|سوري|دمشق/i },
+    { country: 'YE', pattern: /\byemen(?:i)?\b|yémen|اليمن|يمني/i },
+    { country: 'SD', pattern: /\bsudan(?:ese)?\b|soudan|السودان|سوداني|الخرطوم/i },
+    { country: 'MR', pattern: /\bmauritania?n?\b|mauritanie|موريتانيا|موريتاني/i },
+    { country: 'PS', pattern: /\bpalestin(?:e|ian)\b|palestine|فلسطين|فلسطيني|غزة/i },
+    { country: 'SO', pattern: /\bsomalia?n?\b|somalie|الصومال|صومالي/i },
+    { country: 'DJ', pattern: /\bdjibouti\b|جيبوتي/i },
+];
+
+function classifyArabicNewsCountry(item: any): ArabicNewsCountry {
+    const titleAndPublisher = String(item?.title || '') + ' ' + String(item?.creator || '') + ' ' + String(item?.author || '');
+    const searchableText = titleAndPublisher + ' ' + String(item?.contentSnippet || '');
+    const tunisianSignal = /tunisie|tunisia|tunisien(?:ne|s)?|تونس|التونسي|التونسية|الرائد الرسمي|\bjort\b|\bcga\b|\bctaf\b|\binpdp\b|juridoc|البنك المركزي التونسي|لجنة التحاليل المالية|الهيئة العامة للتأمين|هيئة حماية المعطيات الشخصية/i.test(searchableText);
+    const foreignCountry = ARABIC_NEWS_COUNTRY_MARKERS.find(marker => marker.pattern.test(titleAndPublisher));
+
+    // La langue arabe et le paramètre de recherche Google gl=TN ne prouvent pas que l'article concerne la Tunisie.
+    if (foreignCountry && !tunisianSignal) return foreignCountry.country;
+    return tunisianSignal ? 'TN' : 'INTL';
+}
+
 // Fetcher for Arabic News (specifically for Tunisia compliance & insurance)
 const fetchFromArabicNews = async (): Promise<NewsItem[]> => {
     try {
@@ -1337,19 +1365,20 @@ const fetchFromArabicNews = async (): Promise<NewsItem[]> => {
 
         return sortRssItemsByDateDesc(feed.items)
             .filter((item: any) => item.title && item.link && !isIrrelevantNoise(item.title, item.contentSnippet || ''))
-            .slice(0, 12)
+            .slice(0, 20)
             .map((item: any): NewsItem => {
                 const itemDate = extractItemDate(item);
+                const country = classifyArabicNewsCountry(item);
                 return {
                     id: item.guid || item.link,
                     title: item.title,
                     date: itemDate.toISOString().split('T')[0],
                     source: 'Autre',
-                    description: item.contentSnippet || 'أخبار الامتثال والتنظيم في تونس.',
+                    description: item.contentSnippet || 'أخبار الامتثال والتنظيم.',
                     url: item.link,
                     imageUrl: undefined,
-                    isHighPriority: true,
-                    country: 'TN',
+                    isHighPriority: country === 'TN',
+                    country,
                 };
             });
 
@@ -1791,7 +1820,8 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
 
     const sourceFetchers: { name: string; fn: () => Promise<NewsItem[]> }[] = [
         { name: 'Juridoc.tn Assurances', fn: fetchFromJuridocAssurances },
-        { name: 'JORT — numéros récents en arabe', fn: fetchFromJortDirect },
+        { name: 'JORT — numéros récents en arabe', fn: fetchFromJortLatestIssues },
+        { name: 'JORT — sources de repli', fn: fetchFromJortJuridocLegacy },
         { name: 'CGA Officiel', fn: async () => (await cgaTask).items },
         { name: 'CTAF Officiel', fn: async () => (await ctafTask).items },
         { name: 'Google News TN', fn: fetchFromGoogleNewsRSS },
