@@ -232,19 +232,19 @@ export default function DashboardPage() {
   }, []);
 
   const activeFlash = React.useMemo(() => {
-    const activeCountryListUpdate = countryListUpdates.find(
-      item => !dismissedFlashIds.includes(item.id)
-    );
-    if (activeCountryListUpdate) return activeCountryListUpdate;
-
     const cgaNormativeRx = /r[eè]glement|avenant|circulaire|lcb-ft|lab-ft|blanchiment|agr[eé]ment|norme|loi|d[eé]cret|arr[eê]t[eé]|sanction|gel des avoirs|code des assurances/i;
-    return displayableNews.find(n => (
-      n.isFlash ||
-      n.source === 'JORT' ||
-      (n.source === 'CGA' && cgaNormativeRx.test(n.title || '')) ||
-      (n.source === 'BCT' && isInsuranceItem(n))
-    ) && !dismissedFlashIds.includes(n.id));
-  }, [countryListUpdates, displayableNews, dismissedFlashIds, isInsuranceItem]);
+    // Afficher le flash réglementaire le plus récent, quelle que soit sa source.
+    // Cela évite qu'une annonce de liste plus ancienne masque un nouveau texte JORT.
+    return displayableNews
+      .filter(n => (
+        n.countryListChange ||
+        n.isFlash ||
+        n.source === 'JORT' ||
+        (n.source === 'CGA' && cgaNormativeRx.test(n.title || '')) ||
+        (n.source === 'BCT' && isInsuranceItem(n))
+      ) && !dismissedFlashIds.includes(n.id))
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0];
+  }, [displayableNews, dismissedFlashIds, isInsuranceItem]);
 
   const handleDismissFlash = (id: string) => {
     const updated = [...dismissedFlashIds, id];
