@@ -840,16 +840,7 @@ const fetchFromJortJuridocLegacy = async (): Promise<NewsItem[]> => {
     }
 };
 
-const JORT_DATA_INDEX_URL = 'https://index.jort.tn/';
-const JORT_SEARCH_API_URL = 'https://api.jort.tn/search';
-
-type JortIndexData = {
-    generated_at?: string;
-    collections?: Array<{
-        id?: string;
-        years?: Record<string, { ar?: number; fr?: number }>;
-    }>;
-};
+const JORT_SEARCH_API_URL = 'https://api.jort.tn/v1/search';
 
 type JortSearchResult = {
     collection?: string;
@@ -857,6 +848,7 @@ type JortSearchResult = {
     year?: number | string;
     issue?: string | number;
     pdf_url?: string;
+    jort_url?: string;
     page?: number | string;
     snippet?: string;
 };
@@ -865,30 +857,20 @@ type JortSearchResponse = {
     results?: JortSearchResult[];
 };
 
-async function fetchJortJson<T>(url: string, label: string, timeoutMs = 7000): Promise<T | null> {
-    try {
-        const response = await fetch(url, {
-            headers: {
-                // L'API bloque le User-Agent robot par des réponses HTTP 403 depuis Vercel.
-                // Reprendre les en-têtes usuels du navigateur qui consulte le site JORT.
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36',
-                'Accept': 'application/json, text/plain, */*',
-                'Accept-Language': 'fr-FR,fr;q=0.9,ar;q=0.8,en;q=0.7',
-                'Origin': 'https://jort.tn',
-                'Referer': 'https://jort.tn/',
-            },
-            cache: 'no-store',
-            signal: AbortSignal.timeout(timeoutMs),
-        });
-        if (!response.ok) {
-            console.warn(`[NEWS FLOW] JORT ${label} HTTP ${response.status}.`);
-            return null;
-        }
-        return await response.json() as T;
-    } catch (error) {
-        console.warn(`[NEWS FLOW] JORT ${label} indisponible:`, error);
-        return null;
+async function fetchJortJson<T>(url: string, label: string, apiKey: string): Promise<T> {
+    const response = await fetch(url, {
+        headers: {
+            Authorization: 'Bearer ' + apiKey,
+            Accept: 'application/json',
+        },
+        // Une seule collecte horaire côté serveur évite de consommer le quota à chaque visite.
+        next: { revalidate: 60 * 60 },
+        signal: AbortSignal.timeout(7000),
+    });
+    if (!response.ok) {
+        throw new Error('JORT ' + label + ' HTTP ' + response.status + '.');
     }
+    return await response.json() as T;
 }
 
 function getTunisDate(isoTimestamp?: string): string {
@@ -901,10 +883,15 @@ function getTunisDate(isoTimestamp?: string): string {
         day: '2-digit',
     }).formatToParts(date);
     const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
-    return `${values.year}-${values.month}-${values.day}`;
+    return values.year + '-' + values.month + '-' + values.day;
 }
 
 async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
+    const apiKey = process.env.JORT_API_KEY?.trim();
+    if (!apiKey) {
+        throw new Error('JORT indisponible : configurez la variable secrète JORT_API_KEY dans Vercel.');
+    }
+
     try {
         const currentYear = new Date().getFullYear();
         const queries: Array<{ language: 'ar' | 'fr'; query: string; label: string }> = [
@@ -919,9 +906,8 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             { language: 'fr', query: 'données personnelles', label: 'données personnelles' },
         ];
 
-        // Lancer les deux accès en parallèle : l'index peut expirer depuis Vercel alors que l'API de recherche répond.
-        const indexPromise = fetchJortJson<JortIndexData>(JORT_DATA_INDEX_URL, 'index des numéros');
-        const searchPromise = Promise.allSettled(queries.map(async query => {
+        // Recherche uniquement dans l'année courante : aucun rattrapage des anciennes éditions.
+        const searchResponses = await Promise.allSettled(queries.map(async query => {
             const params = new URLSearchParams({
                 q: query.query,
                 collection: 'journal-officiel',
@@ -932,21 +918,13 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             });
             const response = await fetchJortJson<JortSearchResponse>(
                 JORT_SEARCH_API_URL + '?' + params.toString(),
-                'recherche ' + query.language.toUpperCase() + ' (' + query.label + ')'
+                'recherche ' + query.language.toUpperCase() + ' (' + query.label + ')',
+                apiKey
             );
-            return { query, results: response?.results || [] };
+            return { query, results: response.results || [] };
         }));
-        const [index, searchResponses] = await Promise.all([indexPromise, searchPromise]);
 
-        const indexYears = index?.collections?.find(collection => collection.id === 'journal-officiel')?.years;
-        const indexIssueEntry = Object.entries(indexYears || {})
-            .map(([year, counts]) => ({
-                year: Number(year),
-                issue: Math.max(Number(counts.ar || 0), Number(counts.fr || 0)),
-            }))
-            .filter(entry => entry.year === currentYear && entry.issue > 0)
-            .sort((left, right) => right.issue - left.issue)[0];
-
+        const failedSearchCount = searchResponses.filter(response => response.status === 'rejected').length;
         const toWesternDigits = (value: string) => value
             .replace(/[٠-٩]/g, digit => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)))
             .replace(/[۰-۹]/g, digit => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)));
@@ -957,6 +935,7 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             page: number;
             language: 'ar' | 'fr';
             snippet: string;
+            jortUrl?: string;
         }> = [];
 
         searchResponses.forEach(response => {
@@ -967,7 +946,7 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
                 const resultIssue = Number(toWesternDigits(String(result.issue || '')).replace(/\D/g, ''));
                 const page = Number(toWesternDigits(String(result.page || '')));
                 const language: 'ar' | 'fr' = result.language === 'fr' ? 'fr' : query.language;
-                const snippet = decodeHtmlEntities(result.snippet || '');
+                const snippet = decodeHtmlEntities(result.snippet || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
                 if (result.collection !== 'journal-officiel'
                     || resultYear !== currentYear
                     || !Number.isFinite(resultIssue)
@@ -977,36 +956,36 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
                     || !snippet
                     || !isInsuranceComplianceText('', snippet)
                     || isIrrelevantNoise('JORT', snippet)) return;
-                validHits.push({ query, year: resultYear, issue: resultIssue, page, language, snippet });
+                validHits.push({
+                    query,
+                    year: resultYear,
+                    issue: resultIssue,
+                    page,
+                    language,
+                    snippet,
+                    jortUrl: result.jort_url,
+                });
             });
         });
 
+        if (validHits.length === 0 && failedSearchCount === queries.length) {
+            throw new Error('Toutes les recherches JORT ont échoué. Vérifiez la clé API, son accès et son quota.');
+        }
+
+        // Retenir le numéro le plus récent qui contient réellement un résultat lié à la conformité.
         const latestSearchHit = [...validHits].sort((left, right) =>
             right.year - left.year || right.issue - left.issue
         )[0];
-        let latestIssueEntry: { year: number; issue: number; source: 'index' | 'search-api' } | null =
-            indexIssueEntry ? { ...indexIssueEntry, source: 'index' } : null;
-        if (latestSearchHit && (!latestIssueEntry
-            || latestSearchHit.year > latestIssueEntry.year
-            || (latestSearchHit.year === latestIssueEntry.year && latestSearchHit.issue > latestIssueEntry.issue))) {
-            latestIssueEntry = { year: latestSearchHit.year, issue: latestSearchHit.issue, source: 'search-api' };
-        }
-
-        if (!latestIssueEntry) {
-            console.warn('[NEWS FLOW] JORT : aucun numéro courant ni résultat pertinent trouvé par l’API pour ' + currentYear + '.');
+        if (!latestSearchHit) {
+            console.warn('[NEWS FLOW] JORT : aucune publication pertinente trouvée dans les recherches de ' + currentYear + '.');
             return [];
         }
 
-        const latestYear = latestIssueEntry.year;
-        const latestIssue = latestIssueEntry.issue;
+        const latestYear = latestSearchHit.year;
+        const latestIssue = latestSearchHit.issue;
         const issueNumber = String(latestIssue).padStart(3, '0');
         const issueLabel = 'n°' + issueNumber + ' (' + latestYear + ')';
-        const detectionDate = getTunisDate(index?.generated_at);
-        if (latestIssueEntry.source === 'search-api') {
-            console.warn('[NEWS FLOW] JORT index indisponible; dernier numéro pertinent obtenu directement par l’API de recherche : ' + issueLabel + '.');
-        } else {
-            console.log('[NEWS FLOW] JORT — index public : dernier numéro ' + issueLabel + '.');
-        }
+        const detectionDate = getTunisDate();
 
         const pageHits = new Map<string, {
             year: number;
@@ -1015,6 +994,7 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             language: 'ar' | 'fr';
             snippets: string[];
             labels: string[];
+            jortUrl?: string;
         }>();
 
         validHits
@@ -1030,6 +1010,7 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
                         language: hit.language,
                         snippets: [hit.snippet],
                         labels: [hit.query.label],
+                        jortUrl: hit.jortUrl,
                     });
                     return;
                 }
@@ -1037,10 +1018,12 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
                 if (!existing.labels.includes(hit.query.label)) existing.labels.push(hit.query.label);
                 if (hit.language === existing.language) {
                     if (!existing.snippets.includes(hit.snippet) && existing.snippets.length < 3) existing.snippets.push(hit.snippet);
+                    if (!existing.jortUrl && hit.jortUrl) existing.jortUrl = hit.jortUrl;
                 } else if (hit.language === 'ar' && existing.language !== 'ar') {
-                    // Garder le texte arabe comme référence sans dupliquer la page française.
+                    // Garder le texte arabe comme référence sans dupliquer la page.
                     existing.language = 'ar';
                     existing.snippets = [hit.snippet];
+                    existing.jortUrl = hit.jortUrl;
                 }
             });
 
@@ -1058,12 +1041,13 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
                 title: 'JORT ' + issueLabel + ' — extrait de veille réglementaire (p. ' + hit.page + ')',
                 date: detectionDate,
                 source: 'JORT',
-                description: 'Extrait détecté automatiquement par l’API JORT dans le numéro ' + issueLabel + ', page ' + hit.page
-                    + ' (' + (hit.language === 'ar' ? 'texte arabe' : 'texte français') + '). Thème repéré : '
-                    + hit.labels.join(', ') + '. La date affichée correspond à la détection de l’édition; la date officielle et le texte intégral sont consultables dans le PDF. Extrait indexé : ' + excerpt,
-                url: pageUrl,
+                description: 'Extrait détecté automatiquement par l’API officielle JORT dans le numéro ' + issueLabel
+                    + ', page ' + hit.page + ' (' + (hit.language === 'ar' ? 'texte arabe' : 'texte français')
+                    + '). Thème repéré : ' + hit.labels.join(', ')
+                    + '. La date affichée correspond à la détection; consultez la source officielle pour le texte intégral. Extrait indexé : ' + excerpt,
+                url: hit.jortUrl || pageUrl,
                 openAccessUrl: pageUrl,
-                openAccessLabel: 'PDF JORT — ouvrir à la page détectée',
+                openAccessLabel: 'PDF officiel JORT — ouvrir à la page détectée',
                 isHighPriority: true,
                 country: 'TN',
                 sector,
@@ -1072,11 +1056,11 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             };
         });
 
-        console.log('[NEWS FLOW] JORT — API arabe/française : ' + items.length + ' pages pertinentes détectées dans le dernier numéro ' + issueLabel + '.');
+        console.log('[NEWS FLOW] JORT — API arabe/française : ' + items.length + ' pages pertinentes détectées dans le dernier numéro pertinent ' + issueLabel + '.');
         return items;
     } catch (error) {
-        console.error('[NEWS FLOW] Error in fetchFromJortLatestIssues:', error);
-        return [];
+        console.error('[NEWS FLOW] JORT — collecte impossible :', error);
+        throw error;
     }
 }
 
