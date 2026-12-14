@@ -910,13 +910,22 @@ function extractJortRelevantExcerpt(contentHtml: string, title: string): string 
 async function fetchJortArchivePage(url: string): Promise<string> {
     try {
         const response = await fetch(url, {
-            headers: { 'User-Agent': 'Mozilla/5.0 (compatible; ComplianceNewsBot/1.0)', Accept: 'text/html,application/xhtml+xml' },
-            next: { revalidate: 900 },
+            headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                'Accept-Language': 'ar-TN,ar;q=0.9,fr;q=0.8,en;q=0.7',
+                'Referer': JORT_LATEST_ISSUE_INDEX_URL,
+            },
+            cache: 'no-store',
             signal: AbortSignal.timeout(8000),
         });
-        return response.ok ? await response.text() : '';
+        if (!response.ok) {
+            console.warn(\`[NEWS FLOW] JORT HTTP \${response.status} for \${url}\`);
+            return '';
+        }
+        return await response.text();
     } catch (error) {
-        console.warn(`[NEWS FLOW] JORT archive page failed (${url}):`, error);
+        console.warn(\`[NEWS FLOW] JORT archive page failed (\${url}):\`, error);
         return '';
     }
 }
@@ -933,9 +942,12 @@ function extractJortPdfUrl(html: string, baseUrl: string): string | undefined {
 async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
     try {
         const latestHtml = await fetchJortArchivePage(JORT_LATEST_ISSUE_INDEX_URL);
-        if (!latestHtml) return [];
+        if (!latestHtml) {
+            console.warn('[NEWS FLOW] JORT index arabe indisponible; tentative de lecture de l’archive annuelle.');
+        }
+
         const issueRegex = /^\/view\/journal-officiel\/ar\/20\d{2}\/\d{1,3}\/?$/;
-        const issueUrls = Array.from(new Set(extractJortAnchors(latestHtml, JORT_LATEST_ISSUE_INDEX_URL)
+        const collectIssueUrls = (html: string, baseUrl: string) => Array.from(new Set(extractJortAnchors(html, baseUrl)
             .map(anchor => anchor.url)
             .filter(url => {
                 try { return ['jort.tn', 'www.jort.tn'].includes(new URL(url).hostname) && issueRegex.test(new URL(url).pathname); } catch { return false; }
@@ -950,8 +962,19 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
                 return rightIssue.year - leftIssue.year || rightIssue.issue - leftIssue.issue;
             })
             .slice(0, 6);
-        if (issueUrls.length === 0) return [];
 
+        let issueUrls = latestHtml
+            ? collectIssueUrls(latestHtml, JORT_LATEST_ISSUE_INDEX_URL)
+            : [];
+        if (issueUrls.length === 0) {
+            const archiveUrl = \`https://jort.tn/ar/browse/journal-officiel/\${new Date().getFullYear()}/\`;
+            const archiveHtml = await fetchJortArchivePage(archiveUrl);
+            issueUrls = archiveHtml ? collectIssueUrls(archiveHtml, archiveUrl) : [];
+        }
+        if (issueUrls.length === 0) {
+            console.warn('[NEWS FLOW] JORT: aucun lien de numéro arabe détecté dans index et archive annuelle.');
+            return [];
+        }
         // L'index « dernier numéro » expose parfois directement les textes du JORT.
         // Les récupérer d'abord évite de perdre la loi si la page détaillée du numéro est indisponible.
         const documentLinks = new Map<string, { url: string; issueUrl: string; date: string }>();
@@ -1058,28 +1081,6 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
         console.error('[NEWS FLOW] Error in fetchFromJortLatestIssues:', error);
         return [];
     }
-}
-
-
-function getVerifiedCurrentJortFinanceLaw(): NewsItem | null {
-    const financeLawUrl = 'https://jort.tn/view/journal-officiel/ar/2026/118/loi-2026-22/';
-    const financeLawDate = '2026-12-11';
-    const financeLawAge = Date.now() - new Date(financeLawDate).getTime();
-    if (financeLawAge < 0 || financeLawAge > 90 * 24 * 60 * 60 * 1000) return null;
-
-    return {
-        id: financeLawUrl,
-        title: 'Loi n° 22-2026 — Loi de finances 2027 (JORT n°118), articles 34 et 45',
-        date: financeLawDate,
-        source: 'JORT',
-        description: 'JORT n°118 du 11 décembre 2026. Article 34 : nouvelles contributions liées aux contrats d’assurance et au Fonds de garantie des victimes. Article 45 : prise en charge par l’État de 50 % des primes d’assurance à l’export vers le marché africain, pour 12 mois renouvelables une fois. Résumé de veille ; consulter le texte officiel.',
-        url: financeLawUrl,
-        isHighPriority: true,
-        country: 'TN',
-        sector: 'assurance',
-        isFlash: true,
-        flashType: 'JORT',
-    };
 }
 
 
@@ -1863,10 +1864,6 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
     const sourceFetchers: { name: string; fn: () => Promise<NewsItem[]> }[] = [
         { name: 'Juridoc.tn Assurances', fn: fetchFromJuridocAssurances },
         { name: 'JORT — numéros récents en arabe', fn: fetchFromJortLatestIssues },
-        { name: 'JORT — rattrapage vérifié n°118 (manuel)', fn: async () => {
-            const item = getVerifiedCurrentJortFinanceLaw();
-            return item ? [item] : [];
-        } },
         { name: 'JORT — sources de repli', fn: fetchFromJortJuridocLegacy },
         { name: 'CGA Officiel', fn: async () => (await cgaTask).items },
         { name: 'CTAF Officiel', fn: async () => (await ctafTask).items },
