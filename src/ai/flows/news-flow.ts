@@ -869,7 +869,7 @@ function extractJortIssueDate(html: string, issueUrl: string): string {
         جويلية: '07', أوت: '08', اوت: '08', سبتمبر: '09', أكتوبر: '10', اكتوبر: '10',
         نوفمبر: '11', ديسمبر: '12',
     };
-    const match = text.match(/(?:صدر في|بتاريخ)\s*(\d{1,2})\s+([\u0600-\u06FF]+)\s+(20\d{2})/);
+    const match = text.match(/(?:(?:صدر في|بتاريخ)\s*)?(\d{1,2})\s+([\u0600-\u06FF]+)\s+(20\d{2})/);
     if (match) {
         const month = monthNumbers[match[2]];
         if (month) return `${match[3]}-${month}-${match[1].padStart(2, '0')}`;
