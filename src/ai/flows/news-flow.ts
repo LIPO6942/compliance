@@ -832,19 +832,19 @@ const JORT_LATEST_ISSUE_INDEX_URL = 'https://jort.tn/ar/dernier-numero/';
 
 function jortHtmlToText(html: string): string {
     return decodeHtmlEntities(html
-        .replace(/<script\\b[^>]*>[\\s\\S]*?<\\/script>/gi, ' ')
-        .replace(/<style\\b[^>]*>[\\s\\S]*?<\\/style>/gi, ' ')
-        .replace(/<(?:br|\\/p|\\/li|\\/h[1-6]|\\/div|\\/tr|\\/section)\\b[^>]*>/gi, '\\n')
+        .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+        .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<(?:br|\/p|\/li|\/h[1-6]|\/div|\/tr|\/section)\b[^>]*>/gi, '\n')
         .replace(/<[^>]+>/g, ' '))
-        .replace(/[ \\t]+/g, ' ')
-        .replace(/\\n\\s*/g, '\\n')
-        .replace(/\\n{2,}/g, '\\n')
+        .replace(/[ \t]+/g, ' ')
+        .replace(/\n\s*/g, '\n')
+        .replace(/\n{2,}/g, '\n')
         .trim();
 }
 
 function extractJortAnchors(html: string, baseUrl: string): Array<{ url: string; text: string }> {
     const anchors: Array<{ url: string; text: string }> = [];
-    const anchorRegex = /<a\\b[^>]*href=[\"']([^\"']+)[\"'][^>]*>([\\s\\S]*?)<\\/a>/gi;
+    const anchorRegex = /<a\b[^>]*href=[\"']([^\"']+)[\"'][^>]*>([\s\S]*?)<\/a>/gi;
     let match: RegExpExecArray | null;
     while ((match = anchorRegex.exec(html)) !== null) {
         try {
@@ -861,25 +861,26 @@ function extractJortAnchors(html: string, baseUrl: string): Array<{ url: string;
 function extractJortIssueDate(html: string, issueUrl: string): string {
     const text = jortHtmlToText(html).replace(/[٠-٩]/g, digit => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)));
     const monthNumbers: Record<string, string> = {
-        janvier: '01', janvier: '01', janvier: '01',
-        janvier: '01', fevrier: '02', février: '02',
+        janvier: '01', janvier: '01', février: '02', fevrier: '02', mars: '03', avril: '04',
+        mai: '05', juin: '06', juillet: '07', août: '08', aout: '08', septembre: '09',
+        octobre: '10', novembre: '11', décembre: '12', decembre: '12',
         جانفي: '01', فيفري: '02', مارس: '03', أفريل: '04', افريل: '04', ماي: '05', جوان: '06',
         جويلية: '07', أوت: '08', اوت: '08', سبتمبر: '09', أكتوبر: '10', اكتوبر: '10',
         نوفمبر: '11', ديسمبر: '12',
     };
-    const match = text.match(/(?:صدر في|بتاريخ)\\s*(\\d{1,2})\\s+([\\u0600-\\u06FF]+)\\s+(20\\d{2})/);
+    const match = text.match(/(?:صدر في|بتاريخ)\s*(\d{1,2})\s+([\u0600-\u06FF]+)\s+(20\d{2})/);
     if (match) {
         const month = monthNumbers[match[2]];
         if (month) return `${match[3]}-${month}-${match[1].padStart(2, '0')}`;
     }
     const frenchDate = parseFrenchDateToIso(text);
     if (frenchDate) return frenchDate;
-    const pathMatch = issueUrl.match(/\\/(20\\d{2})\\/(\\d{1,3})\\/?$/);
+    const pathMatch = issueUrl.match(/\/(20\d{2})\/(\d{1,3})\/?$/);
     return pathMatch ? `${pathMatch[1]}-01-01` : `${new Date().getFullYear()}-01-01`;
 }
 
 function extractJortRelevantExcerpt(contentHtml: string, title: string): string | null {
-    const semanticBlocks = Array.from(contentHtml.matchAll(/<(p|li|h[2-6]|td|blockquote)\\b[^>]*>([\\s\\S]*?)<\\/\\1>/gi))
+    const semanticBlocks = Array.from(contentHtml.matchAll(/<(p|li|h[2-6]|td|blockquote)\b[^>]*>([\s\S]*?)<\/\1>/gi))
         .map(match => jortHtmlToText(match[2]))
         .filter(text => text.length >= 24);
     const fullText = semanticBlocks.length > 0 ? semanticBlocks.join(' ') : jortHtmlToText(contentHtml);
@@ -919,7 +920,7 @@ async function fetchJortArchivePage(url: string): Promise<string> {
 
 function extractJortPdfUrl(html: string, baseUrl: string): string | undefined {
     const pdfs = extractJortAnchors(html, baseUrl)
-        .filter(anchor => /\\.pdf(?:[?#]|$)/i.test(anchor.url));
+        .filter(anchor => /\.pdf(?:[?#]|$)/i.test(anchor.url));
     const officialDomainPdf = pdfs.find(anchor => {
         try { return ['www.iort.tn', 'iort.tn'].includes(new URL(anchor.url).hostname); } catch { return false; }
     });
@@ -930,11 +931,11 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
     try {
         const latestHtml = await fetchJortArchivePage(JORT_LATEST_ISSUE_INDEX_URL);
         if (!latestHtml) return [];
-        const issueRegex = /^\\/view\\/journal-officiel\\/ar\\/20\\d{2}\\/\\d{1,3}\\/?$/;
+        const issueRegex = /^\/view\/journal-officiel\/ar\/20\d{2}\/\d{1,3}\/?$/;
         const issueUrls = Array.from(new Set(extractJortAnchors(latestHtml, JORT_LATEST_ISSUE_INDEX_URL)
             .map(anchor => anchor.url)
             .filter(url => {
-                try { return new URL(url).hostname === 'jort.tn' && issueRegex.test(new URL(url).pathname); } catch { return false; }
+                try { return ['jort.tn', 'www.jort.tn'].includes(new URL(url).hostname) && issueRegex.test(new URL(url).pathname); } catch { return false; }
             })))
             .sort((left, right) => right.localeCompare(left, 'en'))
             .slice(0, 3);
@@ -944,14 +945,14 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
         const documentLinks = new Map<string, { url: string; issueUrl: string; date: string }>();
         for (const issue of issuePages) {
             if (!issue.html) continue;
-            const issuePath = new URL(issue.url).pathname.replace(/\\/$/, '');
+            const issuePath = new URL(issue.url).pathname.replace(/\/$/, '');
             const issueDate = extractJortIssueDate(issue.html, issue.url);
             for (const anchor of extractJortAnchors(issue.html, issue.url)) {
                 try {
                     const parsed = new URL(anchor.url);
-                    const path = parsed.pathname.replace(/\\/$/, '');
+                    const path = parsed.pathname.replace(/\/$/, '');
                     if (parsed.hostname !== 'jort.tn' || !path.startsWith(`${issuePath}/`) || path === issuePath) continue;
-                    if (!/^\\/view\\/journal-officiel\\/ar\\/20\\d{2}\\/\\d{1,3}\\/[^/]+$/.test(path)) continue;
+                    if (!/^\/view\/journal-officiel\/ar\/20\d{2}\/\d{1,3}\/[^/]+$/.test(path)) continue;
                     documentLinks.set(anchor.url, { url: anchor.url, issueUrl: issue.url, date: issueDate });
                 } catch {
                     // Ignore links outside a valid JORT document page.
@@ -963,20 +964,20 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
         const documentResults = await Promise.allSettled(documents.map(async document => {
             const html = await fetchJortArchivePage(document.url);
             if (!html) return null;
-            const mainHtml = html.match(/<main\\b[^>]*>([\\s\\S]*?)<\\/main>/i)?.[1]
-                || html.match(/<article\\b[^>]*>([\\s\\S]*?)<\\/article>/i)?.[1]
+            const mainHtml = html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1]
+                || html.match(/<article\b[^>]*>([\s\S]*?)<\/article>/i)?.[1]
                 || html;
-            const titleHtml = mainHtml.match(/<h1\\b[^>]*>([\\s\\S]*?)<\\/h1>/i)?.[1]
-                || html.match(/<title\\b[^>]*>([\\s\\S]*?)<\\/title>/i)?.[1]
+            const titleHtml = mainHtml.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i)?.[1]
+                || html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1]
                 || '';
-            const title = jortHtmlToText(titleHtml).replace(/\\s*[|｜].*$/, '').trim();
+            const title = jortHtmlToText(titleHtml).replace(/\s*[|｜].*$/, '').trim();
             if (!title) return null;
             const excerpt = extractJortRelevantExcerpt(mainHtml, title);
             if (!excerpt) return null;
 
             const pdfUrl = extractJortPdfUrl(mainHtml, document.url)
                 || extractJortPdfUrl(html, document.url);
-            const yearIssueMatch = document.url.match(/\\/(20\\d{2})\\/(\\d{1,3})\\//);
+            const yearIssueMatch = document.url.match(/\/(20\d{2})\/(\d{1,3})\//);
             const issueLabel = yearIssueMatch ? `JORT ${yearIssueMatch[2]} (${yearIssueMatch[1]})` : 'JORT';
             const description = `Publication pertinente détectée dans le texte arabe du ${issueLabel}. Extrait automatique à confirmer sur le PDF du Journal Officiel : ${excerpt}`;
             const sector = isInsuranceComplianceText(title, excerpt) && /تأمين|assurance|cga/i.test(`${title} ${excerpt}`)
@@ -1769,7 +1770,7 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
 
     const sourceFetchers: { name: string; fn: () => Promise<NewsItem[]> }[] = [
         { name: 'Juridoc.tn Assurances', fn: fetchFromJuridocAssurances },
-        { name: 'JORT Officiel (JO 2026)', fn: fetchFromJortDirect },
+        { name: 'JORT — numéros récents en arabe', fn: fetchFromJortDirect },
         { name: 'CGA Officiel', fn: async () => (await cgaTask).items },
         { name: 'CTAF Officiel', fn: async () => (await ctafTask).items },
         { name: 'Google News TN', fn: fetchFromGoogleNewsRSS },
