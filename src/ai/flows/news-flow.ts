@@ -1886,9 +1886,10 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
     console.log(`[NEWS FLOW] Total d'articles uniques (après déduplication par URL): ${uniqueNews.length}.`);
 
     const tunisiaKeywords = [
-        'tunisie', 'tunisien', 'tunisienne', 'tunis', 'jort', 'bct', 'cga', 'ctaf', 'cmf', 'inpdp', 'juridoc', 'mae',
-        'banque centrale', 'comité général des assurances', 'marché financier', 'loi tunisienne', 'dinar', 'carthage',
-        'assurance tunisie', 'assurances tunisie', 'banque centrale de tunisie', 'الامتثال', 'التأمين', 'المركزي', 'تونس'
+        'tunisie', 'tunisia', 'tunisien', 'tunisienne', 'tunis', 'jort', 'bct', 'cga', 'ctaf', 'cmf', 'inpdp', 'juridoc', 'mae',
+        'banque centrale', 'comité général des assurances', 'marché financier tunisien', 'loi tunisienne', 'dinar', 'carthage',
+        'assurance tunisie', 'assurances tunisie', 'banque centrale de tunisie', 'تونس', 'التونسي', 'التونسية',
+        'الرائد الرسمي', 'الهيئة العامة للتأمين', 'لجنة التحاليل المالية', 'البنك المركزي التونسي'
     ];
 
     const nowMs = Date.now();
@@ -1919,13 +1920,17 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
         const itemMs = new Date(item.date).getTime();
         let score = Number.isNaN(itemMs) ? nowMs : itemMs;
         const content = (item.title + " " + (item.description || '')).toLowerCase();
+        const hasExplicitForeignCountry = Boolean(item.country && item.country !== 'TN' && item.country !== 'INTL');
         let isTunisiaRelated = item.isHighPriority || item.country === 'TN';
 
-        tunisiaKeywords.forEach(kw => {
-            if (content.includes(kw.toLowerCase())) {
-                isTunisiaRelated = true;
-            }
-        });
+        // Des mots génériques comme « assurance » ou « conformité » ne suffisent pas à classer un article en Tunisie.
+        if (!hasExplicitForeignCountry) {
+            tunisiaKeywords.forEach(kw => {
+                if (content.includes(kw.toLowerCase())) {
+                    isTunisiaRelated = true;
+                }
+            });
+        }
 
         if (item.source === 'Juridoc.tn' || item.source === 'CGA' || item.source === 'JORT' || item.source === 'BCT' || item.source === 'CTAF') {
             isTunisiaRelated = true;
