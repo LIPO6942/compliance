@@ -148,8 +148,59 @@ function normalizeComplianceSearchText(value: string): string {
         .trim();
 }
 
+function hasExplicitInsuranceSectorTerms(normalizedText: string): boolean {
+    const sectorTerms = [
+        'compagnie d\'assurance', 'compagnies d\'assurance', 'entreprise d\'assurance', 'entreprises d\'assurance',
+        'societe d\'assurance', 'societes d\'assurance', 'secteur des assurances', 'code des assurances',
+        'comite general des assurances', 'comité général des assurances', ' cga', 'cga ',
+        'mae assurance', 'intermediaire d\'assurance', 'intermediaires d\'assurance',
+        'intermédiaire d\'assurance', 'intermédiaires d\'assurance',
+        'reassurance', 'réassurance', 'bancassurance', 'actuaire', 'takaful',
+        'fonds de garantie des assures', 'fonds de garantie des assurés',
+        'convention d’indemnisation', 'convention d\'indemnisation',
+        'police d\'assurance', 'primes d\'assurance', 'solvabilité', 'solvabilite', 'prudentiel',
+        'مؤسسات التامين', 'شركات التامين', 'شركة تامين', 'مجلة التامين', 'قانون التامين',
+        'اقساط التامين', 'نشاط تامين', 'عقد التامين', 'المؤمن لهم', 'الهيئة العامة للتامين',
+        'المعلوم الوحيد على التامينات', 'المعلوم الوحيد علي التامينات', 'اعادة التامين'
+    ];
+    return sectorTerms.some(term => normalizedText.includes(normalizeComplianceSearchText(term)));
+}
+
+function isFalsePositiveAssuranceContext(normalizedText: string): boolean {
+    if (hasExplicitInsuranceSectorTerms(normalizedText)) {
+        return false;
+    }
+    return /(caisse nationale d['’]assurance maladie|assurance maladie|\bcnam\b|\bcnss\b|\bcnrps\b|assurance[- ]qualit[eé]|assurance de la qualit[eé]|assurance sociale|التامين علي المرض|التامين الصحي|الصندوق الوطني للتامين علي المرض|ضمان الجودة)/.test(normalizedText);
+}
+
 function isInsuranceComplianceText(title: string, description: string = ''): boolean {
     const text = normalizeComplianceSearchText(`${title} ${description}`);
+    if (isFalsePositiveAssuranceContext(text)) {
+        return false;
+    }
+
+    const hasExplicitSector = hasExplicitInsuranceSectorTerms(text);
+    const lcbftKeywords = [
+        'lcb-ft', 'lab-ft', 'lab/ft', 'lba/ft', 'blanchiment',
+        'financement du terrorisme', 'infractions terroristes', 'ctaf', 'cnlct',
+        'gel des avoirs', 'gel de biens', 'gel d’avoirs', 'gel d\'avoirs',
+        'sanctions financières', 'sanctions financieres', 'liste nationale', 'gafi', 'fatf',
+        'غسل الأموال', 'تبييض الأموال', 'مكافحة غسل الأموال', 'تمويل الإرهاب',
+        'مكافحة تمويل الإرهاب', 'لجنة التحاليل المالية', 'تجميد الأموال'
+    ];
+    const hasLcbft = lcbftKeywords.some(keyword => text.includes(normalizeComplianceSearchText(keyword)));
+
+    // Pour le JORT, écarter les mentions purement fiscales/e-facturation ("الامتثال ... الفوترة")
+    // et les lignes isolées de tableaux budgétaires sans contexte assurances / LCB-FT.
+    if (!hasExplicitSector && !hasLcbft) {
+        if (text.includes(normalizeComplianceSearchText('الفوترة'))) {
+            return false;
+        }
+        if (/\|\s*\d[\d\s]{2,}\s*\|/.test(text) && !/(أمر|مرسوم|قرار|قانون|فصل|décret|decret|arrêté|arrete|loi\b)/i.test(normalizeComplianceSearchText(`${title} ${description}`))) {
+            return false;
+        }
+    }
+
     const relevantKeywords = [
         'assurance', 'assurances', 'assureur', 'assureurs', 'réassurance', 'bancassurance',
         'comité général des assurances', 'cga ', ' cga', 'mae assurance', 'code des assurances',
@@ -163,12 +214,12 @@ function isInsuranceComplianceText(title: string, description: string = ''): boo
         'conformité réglementaire', 'veille réglementaire', 'contrôle interne',
         'inpdp', 'données personnelles', 'protection des données',
         'تأمين', 'التأمين', 'تأمينات', 'مؤسسات التأمين', 'المؤمن لهم', 'الهيئة العامة للتأمين',
-        'الامتثال', 'غسل الأموال', 'تبييض الأموال', 'مكافحة غسل الأموال', 'تمويل الإرهاب',
+        'غسل الأموال', 'تبييض الأموال', 'مكافحة غسل الأموال', 'تمويل الإرهاب',
         'مكافحة تمويل الإرهاب', 'لجنة التحاليل المالية', 'تجميد الأموال', 'المعطيات الشخصية',
         'حماية المعطيات الشخصية', 'البنك المركزي التونسي', 'قانون التأمين', 'مجلة التأمين',
-        'مكافحة الفساد', 'جرائم مالية', 'الجرائم المالية', 'التدقيق الداخلي', 'الحوكمة', 'الرشوة'
+        'مكافحة الفساد', 'جرائم مالية', 'الجرائم المالية', 'التدقيق الداخلي', 'الحوكمة'
     ];
-    return relevantKeywords.some(keyword => text.includes(normalizeComplianceSearchText(keyword)));
+    return hasExplicitSector || hasLcbft || relevantKeywords.some(keyword => text.includes(normalizeComplianceSearchText(keyword)));
 }
 function isForeignOrOffTopic(title: string, description: string = ''): boolean {
     const text = `${title} ${description}`.toLowerCase();
@@ -840,7 +891,25 @@ const fetchFromJortJuridocLegacy = async (): Promise<NewsItem[]> => {
     }
 };
 
-const JORT_SEARCH_API_URL = 'https://api.jort.tn/v1/search';
+const JORT_DATA_INDEX_URL = 'https://index.jort.tn/';
+const JORT_AUTH_SEARCH_API_URL = 'https://api.jort.tn/v1/search';
+const JORT_PUBLIC_SEARCH_API_URL = 'https://api.jort.tn/search';
+const JORT_INDEXED_EXCERPT_MARKER = 'Extrait indexé : ';
+const JORT_PUBLIC_HEADERS = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36',
+    'Accept': 'application/json, text/plain, */*',
+    'Accept-Language': 'fr-FR,fr;q=0.9,ar;q=0.8,en;q=0.7',
+    'Origin': 'https://jort.tn',
+    'Referer': 'https://jort.tn/',
+};
+
+type JortIndexData = {
+    generated_at?: string;
+    collections?: Array<{
+        id?: string;
+        years?: Record<string, { ar?: number; fr?: number }>;
+    }>;
+};
 
 type JortSearchResult = {
     collection?: string;
@@ -857,14 +926,33 @@ type JortSearchResponse = {
     results?: JortSearchResult[];
 };
 
-async function fetchJortJson<T>(url: string, label: string, apiKey: string): Promise<T> {
-    const response = await fetch(url, {
-        headers: {
-            Authorization: 'Bearer ' + apiKey,
+type JortValidHit = {
+    query: { language: 'ar' | 'fr'; query: string; label: string };
+    year: number;
+    issue: number;
+    page: number;
+    language: 'ar' | 'fr';
+    snippet: string;
+    jortUrl?: string;
+    pdfUrl?: string;
+};
+
+async function fetchJortJson<T>(
+    url: string,
+    label: string,
+    options: { apiKey?: string }
+): Promise<T> {
+    const headers: Record<string, string> = options.apiKey
+        ? {
+            Authorization: 'Bearer ' + options.apiKey,
             Accept: 'application/json',
-        },
-        // Une seule collecte horaire côté serveur évite de consommer le quota à chaque visite.
-        next: { revalidate: 60 * 60 },
+        }
+        : JORT_PUBLIC_HEADERS;
+
+    const response = await fetch(url, {
+        headers,
+        // Une seule collecte horaire côté serveur évite de consommer le quota de l'API officielle.
+        ...(options.apiKey ? { next: { revalidate: 60 * 60 } } : { cache: 'no-store' as const }),
         signal: AbortSignal.timeout(7000),
     });
     if (!response.ok) {
@@ -886,106 +974,154 @@ function getTunisDate(isoTimestamp?: string): string {
     return values.year + '-' + values.month + '-' + values.day;
 }
 
+const JORT_SEARCH_QUERIES: Array<{ language: 'ar' | 'fr'; query: string; label: string }> = [
+    { language: 'ar', query: 'مؤسسات التأمين', label: 'assurance' },
+    { language: 'ar', query: 'مجلة التأمين', label: 'Code des assurances' },
+    { language: 'ar', query: 'التأمين', label: 'assurance' },
+    { language: 'ar', query: 'غسل الأموال', label: 'lutte contre le blanchiment' },
+    { language: 'ar', query: 'تمويل الإرهاب', label: 'financement du terrorisme' },
+    { language: 'ar', query: 'لجنة التحاليل المالية', label: 'CTAF / LCB-FT' },
+    { language: 'ar', query: 'المعطيات الشخصية', label: 'données personnelles' },
+    { language: 'fr', query: 'code des assurances', label: 'Code des assurances' },
+    { language: 'fr', query: 'assurance', label: 'assurance' },
+    { language: 'fr', query: 'blanchiment', label: 'lutte contre le blanchiment' },
+    { language: 'fr', query: 'LCB-FT', label: 'LCB-FT' },
+    { language: 'fr', query: 'données personnelles', label: 'données personnelles' },
+];
+
+async function executeJortSearchTier(
+    baseUrl: string,
+    currentYear: number,
+    apiKey?: string
+): Promise<{ hits: JortValidHit[]; failedCount: number; totalCount: number }> {
+    const toWesternDigits = (value: string) => value
+        .replace(/[٠-٩]/g, digit => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)))
+        .replace(/[۰-۹]/g, digit => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)));
+
+    const searchResponses = await Promise.allSettled(JORT_SEARCH_QUERIES.map(async query => {
+        const params = new URLSearchParams({
+            q: query.query,
+            collection: 'journal-officiel',
+            lang: query.language,
+            year: String(currentYear),
+            sort: 'newest',
+            limit: '100',
+        });
+        const response = await fetchJortJson<JortSearchResponse>(
+            baseUrl + '?' + params.toString(),
+            'recherche ' + query.language.toUpperCase() + ' (' + query.label + ')',
+            { apiKey }
+        );
+        return { query, results: response.results || [] };
+    }));
+
+    const failedCount = searchResponses.filter(response => response.status === 'rejected').length;
+    const hits: JortValidHit[] = [];
+
+    searchResponses.forEach(response => {
+        if (response.status !== 'fulfilled') return;
+        const { query, results } = response.value;
+        results.forEach(result => {
+            const resultYear = Number(toWesternDigits(String(result.year || '')));
+            const resultIssue = Number(toWesternDigits(String(result.issue || '')).replace(/\D/g, ''));
+            const page = Number(toWesternDigits(String(result.page || '')));
+            const language: 'ar' | 'fr' = result.language === 'fr' ? 'fr' : query.language;
+            const snippet = decodeHtmlEntities(result.snippet || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+            if (result.collection !== 'journal-officiel'
+                || resultYear !== currentYear
+                || !Number.isFinite(resultIssue)
+                || resultIssue < 1
+                || !Number.isFinite(page)
+                || page < 1
+                || !snippet
+                || !isInsuranceComplianceText('', snippet)
+                || isIrrelevantNoise('JORT', snippet)) return;
+            hits.push({
+                query,
+                year: resultYear,
+                issue: resultIssue,
+                page,
+                language,
+                snippet,
+                jortUrl: result.jort_url,
+                pdfUrl: result.pdf_url,
+            });
+        });
+    });
+
+    return { hits, failedCount, totalCount: JORT_SEARCH_QUERIES.length };
+}
+
 async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
     const apiKey = process.env.JORT_API_KEY?.trim();
-    if (!apiKey) {
-        throw new Error('JORT indisponible : configurez la variable secrète JORT_API_KEY dans Vercel.');
-    }
 
     try {
         const currentYear = new Date().getFullYear();
-        const queries: Array<{ language: 'ar' | 'fr'; query: string; label: string }> = [
-            { language: 'ar', query: 'التأمين', label: 'assurance' },
-            { language: 'ar', query: 'غسل الأموال', label: 'lutte contre le blanchiment' },
-            { language: 'ar', query: 'تمويل الإرهاب', label: 'financement du terrorisme' },
-            { language: 'ar', query: 'المعطيات الشخصية', label: 'données personnelles' },
-            { language: 'ar', query: 'الامتثال', label: 'conformité' },
-            { language: 'fr', query: 'assurance', label: 'assurance' },
-            { language: 'fr', query: 'blanchiment', label: 'lutte contre le blanchiment' },
-            { language: 'fr', query: 'LCB-FT', label: 'LCB-FT' },
-            { language: 'fr', query: 'données personnelles', label: 'données personnelles' },
-        ];
+        const indexPromise = fetchJortJson<JortIndexData>(JORT_DATA_INDEX_URL, 'index public', {}).catch(() => null);
 
-        // Recherche uniquement dans l'année courante : aucun rattrapage des anciennes éditions.
-        const searchResponses = await Promise.allSettled(queries.map(async query => {
-            const params = new URLSearchParams({
-                q: query.query,
-                collection: 'journal-officiel',
-                lang: query.language,
-                year: String(currentYear),
-                sort: 'newest',
-                limit: '100',
-            });
-            const response = await fetchJortJson<JortSearchResponse>(
-                JORT_SEARCH_API_URL + '?' + params.toString(),
-                'recherche ' + query.language.toUpperCase() + ' (' + query.label + ')',
-                apiKey
-            );
-            return { query, results: response.results || [] };
-        }));
+        let searchMode: 'auth-api' | 'public-api' = 'public-api';
+        let validHits: JortValidHit[] = [];
+        let allSearchesFailed = false;
 
-        const failedSearchCount = searchResponses.filter(response => response.status === 'rejected').length;
-        const toWesternDigits = (value: string) => value
-            .replace(/[٠-٩]/g, digit => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)))
-            .replace(/[۰-۹]/g, digit => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)));
-        const validHits: Array<{
-            query: { language: 'ar' | 'fr'; query: string; label: string };
-            year: number;
-            issue: number;
-            page: number;
-            language: 'ar' | 'fr';
-            snippet: string;
-            jortUrl?: string;
-        }> = [];
-
-        searchResponses.forEach(response => {
-            if (response.status !== 'fulfilled') return;
-            const { query, results } = response.value;
-            results.forEach(result => {
-                const resultYear = Number(toWesternDigits(String(result.year || '')));
-                const resultIssue = Number(toWesternDigits(String(result.issue || '')).replace(/\D/g, ''));
-                const page = Number(toWesternDigits(String(result.page || '')));
-                const language: 'ar' | 'fr' = result.language === 'fr' ? 'fr' : query.language;
-                const snippet = decodeHtmlEntities(result.snippet || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-                if (result.collection !== 'journal-officiel'
-                    || resultYear !== currentYear
-                    || !Number.isFinite(resultIssue)
-                    || resultIssue < 1
-                    || !Number.isFinite(page)
-                    || page < 1
-                    || !snippet
-                    || !isInsuranceComplianceText('', snippet)
-                    || isIrrelevantNoise('JORT', snippet)) return;
-                validHits.push({
-                    query,
-                    year: resultYear,
-                    issue: resultIssue,
-                    page,
-                    language,
-                    snippet,
-                    jortUrl: result.jort_url,
-                });
-            });
-        });
-
-        if (validHits.length === 0 && failedSearchCount === queries.length) {
-            throw new Error('Toutes les recherches JORT ont échoué. Vérifiez la clé API, son accès et son quota.');
+        if (apiKey) {
+            const authTier = await executeJortSearchTier(JORT_AUTH_SEARCH_API_URL, currentYear, apiKey);
+            validHits = authTier.hits;
+            searchMode = 'auth-api';
+            if (validHits.length === 0 && authTier.failedCount === authTier.totalCount) {
+                console.warn('[NEWS FLOW] JORT API authentifiée indisponible, repli sur la recherche publique JORT.');
+            }
         }
 
-        // Retenir le numéro le plus récent qui contient réellement un résultat lié à la conformité.
-        const latestSearchHit = [...validHits].sort((left, right) =>
-            right.year - left.year || right.issue - left.issue
-        )[0];
-        if (!latestSearchHit) {
+        // Repli automatique sur l'API publique JORT si la clé est absente ou si l'API authentifiée n'a rien renvoyé.
+        if (validHits.length === 0) {
+            const publicTier = await executeJortSearchTier(JORT_PUBLIC_SEARCH_API_URL, currentYear);
+            if (publicTier.hits.length > 0) {
+                validHits = publicTier.hits;
+                searchMode = 'public-api';
+            } else {
+                allSearchesFailed = publicTier.failedCount === publicTier.totalCount;
+            }
+        }
+
+        const index = await indexPromise;
+        const indexYears = index?.collections?.find(collection => collection.id === 'journal-officiel')?.years;
+        const indexIssueEntry = Object.entries(indexYears || {})
+            .map(([year, counts]) => ({
+                year: Number(year),
+                issue: Math.max(Number(counts.ar || 0), Number(counts.fr || 0)),
+            }))
+            .filter(entry => entry.year === currentYear && entry.issue > 0)
+            .sort((left, right) => right.issue - left.issue)[0];
+
+        if (validHits.length === 0) {
+            // Dernier repli vers Juridoc.tn (JO 2026) + Google News JORT Assurances si api.jort.tn est bloqué/indisponible.
+            const legacyItems = await fetchFromJortJuridocLegacy();
+            if (legacyItems.length > 0) {
+                console.warn('[NEWS FLOW] JORT API sans résultat exploitable; repli actif via Juridoc.tn / Google News (' + legacyItems.length + ' textes).');
+                return legacyItems;
+            }
+            if (allSearchesFailed) {
+                throw new Error(apiKey
+                    ? 'Toutes les recherches JORT ont échoué. Vérifiez la clé API, son accès et son quota.'
+                    : 'JORT indisponible : configurez JORT_API_KEY ou vérifiez l’accès à api.jort.tn.');
+            }
             console.warn('[NEWS FLOW] JORT : aucune publication pertinente trouvée dans les recherches de ' + currentYear + '.');
             return [];
         }
+
+        // Retenir le numéro le plus récent qui contient réellement un article Assurance / Conformité.
+        const latestSearchHit = [...validHits].sort((left, right) =>
+            right.year - left.year || right.issue - left.issue
+        )[0];
 
         const latestYear = latestSearchHit.year;
         const latestIssue = latestSearchHit.issue;
         const issueNumber = String(latestIssue).padStart(3, '0');
         const issueLabel = 'n°' + issueNumber + ' (' + latestYear + ')';
-        const detectionDate = getTunisDate();
+        const detectionDate = getTunisDate(index?.generated_at);
+        const latestPublishedLabel = indexIssueEntry && indexIssueEntry.issue > latestIssue
+            ? 'Dernier JORT vérifié : n°' + String(indexIssueEntry.issue).padStart(3, '0') + ' (' + currentYear + ') sans texte sectoriel détecté ; dernier numéro pertinent : ' + issueLabel + '.'
+            : 'Dernier numéro JORT vérifié : ' + issueLabel + '.';
 
         const pageHits = new Map<string, {
             year: number;
@@ -995,6 +1131,7 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             snippets: string[];
             labels: string[];
             jortUrl?: string;
+            pdfUrl?: string;
         }>();
 
         validHits
@@ -1011,6 +1148,7 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
                         snippets: [hit.snippet],
                         labels: [hit.query.label],
                         jortUrl: hit.jortUrl,
+                        pdfUrl: hit.pdfUrl,
                     });
                     return;
                 }
@@ -1019,44 +1157,61 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
                 if (hit.language === existing.language) {
                     if (!existing.snippets.includes(hit.snippet) && existing.snippets.length < 3) existing.snippets.push(hit.snippet);
                     if (!existing.jortUrl && hit.jortUrl) existing.jortUrl = hit.jortUrl;
+                    if (!existing.pdfUrl && hit.pdfUrl) existing.pdfUrl = hit.pdfUrl;
                 } else if (hit.language === 'ar' && existing.language !== 'ar') {
                     // Garder le texte arabe comme référence sans dupliquer la page.
                     existing.language = 'ar';
                     existing.snippets = [hit.snippet];
                     existing.jortUrl = hit.jortUrl;
+                    existing.pdfUrl = hit.pdfUrl;
                 }
             });
 
-        const items = Array.from(pageHits.values()).map((hit): NewsItem => {
-            const issueNo = String(hit.issue).padStart(3, '0');
-            const pdfUrl = 'https://lake.jort.tn/journal-officiel/' + hit.language + '/' + hit.year + '/' + issueNo + '.pdf';
-            const pageUrl = pdfUrl + '#page=' + hit.page;
-            const excerpt = hit.snippets.slice(0, 2).join(' … ');
-            const text = normalizeComplianceSearchText(excerpt);
-            const sector = /assurance|réassurance|bancassurance|cga|تامين|التامين/.test(text)
-                ? 'assurance' as const
-                : 'autre' as const;
-            return {
-                id: 'jort:' + hit.year + ':' + issueNo + ':' + hit.language + ':p' + hit.page,
-                title: 'JORT ' + issueLabel + ' — extrait de veille réglementaire (p. ' + hit.page + ')',
-                date: detectionDate,
-                source: 'JORT',
-                description: 'Extrait détecté automatiquement par l’API officielle JORT dans le numéro ' + issueLabel
-                    + ', page ' + hit.page + ' (' + (hit.language === 'ar' ? 'texte arabe' : 'texte français')
-                    + '). Thème repéré : ' + hit.labels.join(', ')
-                    + '. La date affichée correspond à la détection; consultez la source officielle pour le texte intégral. Extrait indexé : ' + excerpt,
-                url: hit.jortUrl || pageUrl,
-                openAccessUrl: pageUrl,
-                openAccessLabel: 'PDF officiel JORT — ouvrir à la page détectée',
-                isHighPriority: true,
-                country: 'TN',
-                sector,
-                isFlash: true,
-                flashType: 'JORT',
-            };
-        });
+        const items = Array.from(pageHits.values())
+            .sort((a, b) => a.page - b.page)
+            .map((hit): NewsItem => {
+                const issueNo = String(hit.issue).padStart(3, '0');
+                const lakePdfUrl = 'https://lake.jort.tn/journal-officiel/' + hit.language + '/' + hit.year + '/' + issueNo + '.pdf';
+                const pageUrl = (hit.pdfUrl || lakePdfUrl) + '#page=' + hit.page;
+                const excerpt = hit.snippets.slice(0, 2).join(' … ');
+                const normalizedExcerpt = normalizeComplianceSearchText(excerpt);
+                const isSectorAssurance = !isFalsePositiveAssuranceContext(normalizedExcerpt) && (
+                    hasExplicitInsuranceSectorTerms(normalizedExcerpt)
+                    || /assurance|reassurance|réassurance|bancassurance|cga|تامين|التامين/.test(normalizedExcerpt)
+                );
+                const isCoreCompliance = /(blanchiment|financement du terrorisme|lcb-ft|lab-ft|ctaf|cnlct|غسل الاموال|تمويل الارهاب|لجنة التحاليل المالية)/.test(normalizedExcerpt);
+                const sector = isSectorAssurance ? 'assurance' as const : 'autre' as const;
+                const isTableRow = /\|\s*\d[\d\s]{2,}\s*\|/.test(excerpt);
 
-        console.log('[NEWS FLOW] JORT — API arabe/française : ' + items.length + ' pages pertinentes détectées dans le dernier numéro pertinent ' + issueLabel + '.');
+                const normalizedTitleExcerpt = !/[\u0600-\u06FF]/.test(excerpt)
+                    ? (excerpt.length > 110 ? excerpt.slice(0, 107).trimEnd() + '…' : excerpt)
+                    : hit.labels.join(', ');
+
+                return {
+                    id: 'jort:' + hit.year + ':' + issueNo + ':' + hit.language + ':p' + hit.page,
+                    title: 'JORT ' + issueLabel + ' (p. ' + hit.page + ') — ' + normalizedTitleExcerpt,
+                    originalTitle: 'JORT ' + issueLabel + ' (p. ' + hit.page + ') : ' + excerpt,
+                    date: detectionDate,
+                    source: 'JORT',
+                    description: 'Extrait détecté automatiquement (' + (searchMode === 'auth-api' ? 'API officielle JORT' : 'API publique JORT') + ') dans le numéro ' + issueLabel
+                        + ', page ' + hit.page + ' (' + (hit.language === 'ar' ? 'texte arabe' : 'texte français')
+                        + '). Thème repéré : ' + hit.labels.join(', ')
+                        + '. ' + latestPublishedLabel
+                        + ' ' + JORT_INDEXED_EXCERPT_MARKER + excerpt,
+                    url: hit.jortUrl || pageUrl,
+                    openAccessUrl: pageUrl,
+                    openAccessLabel: 'PDF officiel JORT — ouvrir à la page détectée',
+                    isHighPriority: true,
+                    country: 'TN',
+                    sector,
+                    score: (isSectorAssurance ? 2 : 0) + (!isTableRow ? 1 : 0),
+                    isFlash: isSectorAssurance || (isCoreCompliance && !isTableRow),
+                    flashType: isSectorAssurance || (isCoreCompliance && !isTableRow) ? 'JORT' : undefined,
+                };
+            })
+            .sort((a, b) => ((b.score || 0) - (a.score || 0)));
+
+        console.log('[NEWS FLOW] JORT (' + searchMode + ') : ' + items.length + ' pages pertinentes détectées dans ' + issueLabel + '.');
         return items;
     } catch (error) {
         console.error('[NEWS FLOW] JORT — collecte impossible :', error);
@@ -1441,22 +1596,25 @@ async function translateTextToFrench(text: string): Promise<{ translated: string
 // Vérifie si l'article concerne le secteur des assurances (directement ou via BCT/bancassurance)
 function isInsuranceItem(item: NewsItem): boolean {
     if (item.sector === 'assurance') return true;
-    const text = (item.title + " " + (item.description || "")).toLowerCase();
+    const rawText = `${item.title} ${item.description || ''}`;
+    const normalized = normalizeComplianceSearchText(rawText);
+    if (isFalsePositiveAssuranceContext(normalized)) return false;
     return (
         item.source === 'CGA' ||
         item.flashType === 'CGA' ||
-        text.includes('assurance') ||
-        text.includes('assurances') ||
-        text.includes('assureur') ||
-        text.includes('assureurs') ||
-        text.includes('cga') ||
-        text.includes('mae') ||
-        text.includes('bancassurance') ||
-        text.includes('banque-assurance') ||
-        text.includes('تأمين') ||
-        text.includes('التأمين') ||
-        text.includes('مؤمن') ||
-        text.includes('تأمينات')
+        hasExplicitInsuranceSectorTerms(normalized) ||
+        normalized.includes('assurance') ||
+        normalized.includes('assurances') ||
+        normalized.includes('assureur') ||
+        normalized.includes('assureurs') ||
+        normalized.includes('cga') ||
+        normalized.includes('mae') ||
+        normalized.includes('bancassurance') ||
+        normalized.includes('banque-assurance') ||
+        normalized.includes('تامين') ||
+        normalized.includes('التامين') ||
+        normalized.includes('مؤمن') ||
+        normalized.includes('تامينات')
     );
 }
 
@@ -1502,6 +1660,37 @@ async function translateNewsItem(item: NewsItem): Promise<NewsItem> {
         };
     }
 
+    // Cas JORT : traduire uniquement l'extrait arabe indexé afin que l'auto-détection de langue fonctionne fiablement
+    if (item.source === 'JORT' && /[\u0600-\u06FF]/.test(item.description || '')) {
+        const desc = item.description || '';
+        const markerIndex = desc.indexOf(JORT_INDEXED_EXCERPT_MARKER);
+        const prefix = markerIndex >= 0 ? desc.slice(0, markerIndex + JORT_INDEXED_EXCERPT_MARKER.length) : '';
+        const excerpt = (markerIndex >= 0 ? desc.slice(markerIndex + JORT_INDEXED_EXCERPT_MARKER.length) : desc).trim();
+        const translation = await translateTextToFrench(excerpt.slice(0, 3500));
+        if (translation?.translated) {
+            const cleanTranslated = translation.translated.replace(/\s+/g, ' ').trim();
+            const issuePrefix = item.title.split('—')[0].trim();
+            const shortSummary = cleanTranslated.length > 125
+                ? cleanTranslated.slice(0, 122).trimEnd() + '…'
+                : cleanTranslated;
+            return {
+                ...item,
+                originalTitle: item.originalTitle || `${issuePrefix} : ${excerpt}`,
+                originalDescription: desc,
+                title: `${issuePrefix} — ${shortSummary}`,
+                description: `${prefix}${cleanTranslated}`,
+                translatedTitle: `${issuePrefix} — ${shortSummary}`,
+                isTranslated: true,
+                originalLanguage: translation.sourceLang,
+                sector: isInsurance ? 'assurance' : item.sector,
+            };
+        }
+        return {
+            ...item,
+            sector: isInsurance ? 'assurance' : item.sector,
+        };
+    }
+
     // RÈGLE : Les assurances SONT traduites directement en français
     // ainsi que les actualités internationales pertinentes (sans retraduire les titres déjà en français de Juridoc/CGA/JORT)
     const isEnglishSource = ['AML Intelligence', 'ComplyAdvantage', 'KPMG', 'FATF', 'MarketAux'].includes(item.source);
@@ -1511,19 +1700,10 @@ async function translateNewsItem(item: NewsItem): Promise<NewsItem> {
     if (!isFrenchInstitutional && (isInsurance || isEnglishSource || hasArabic || !/[éèêàùçîôû]/.test(item.title))) {
         const translation = await translateTextToFrench(item.title);
         if (translation && translation.sourceLang !== 'fr') {
-            let description = item.description;
-            let originalDescription = item.originalDescription;
-            if (item.source === 'JORT' && /[\\u0600-\\u06FF]/.test(item.description || '')) {
-                originalDescription = item.description;
-                const descriptionTranslation = await translateTextToFrench(item.description.slice(0, 3500));
-                if (descriptionTranslation?.translated) description = descriptionTranslation.translated;
-            }
             return {
                 ...item,
                 originalTitle: item.title,
-                originalDescription,
                 title: translation.translated, // Traduction directe appliquée
-                description,
                 translatedTitle: translation.translated,
                 isTranslated: true,
                 originalLanguage: translation.sourceLang,
@@ -1534,7 +1714,7 @@ async function translateNewsItem(item: NewsItem): Promise<NewsItem> {
 
     return {
         ...item,
-        sector: isInsurance ? 'assurance' : undefined,
+        sector: isInsurance ? 'assurance' : item.sector,
     };
 }
 
@@ -2102,6 +2282,21 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
         const recentJortB = b.source === 'JORT' && (nowMs - dateB) <= recentFlashWindowMs ? 1 : 0;
         if (recentJortB !== recentJortA) {
             return recentJortB - recentJortA;
+        }
+        if (recentJortA && recentJortB) {
+            const jortAssuranceA = isInsuranceItem(a) ? 1 : 0;
+            const jortAssuranceB = isInsuranceItem(b) ? 1 : 0;
+            if (jortAssuranceB !== jortAssuranceA) {
+                return jortAssuranceB - jortAssuranceA;
+            }
+            const jortTableA = /\|\s*\d[\d\s]{2,}\s*\|/.test(a.description || '') ? 1 : 0;
+            const jortTableB = /\|\s*\d[\d\s]{2,}\s*\|/.test(b.description || '') ? 1 : 0;
+            if (jortTableA !== jortTableB) {
+                return jortTableA - jortTableB;
+            }
+            if ((b.score || 0) !== (a.score || 0)) {
+                return (b.score || 0) - (a.score || 0);
+            }
         }
         const recentFlashA = a.isFlash && (nowMs - dateA) <= recentFlashWindowMs ? 1 : 0;
         const recentFlashB = b.isFlash && (nowMs - dateB) <= recentFlashWindowMs ? 1 : 0;

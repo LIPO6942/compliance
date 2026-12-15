@@ -40,7 +40,7 @@ import { useTimeline } from "@/contexts/TimelineContext";
 import { TimelineCard } from "@/components/timeline/TimelineCard";
 import { summarizeNewsAction } from "./actions";
 import { useToast } from "@/hooks/use-toast";
-import { Sparkles, Calendar as CalendarIcon, Check, Clock, ChevronRight } from "lucide-react";
+import { Sparkles, Calendar as CalendarIcon, Check, Clock, ChevronLeft, ChevronRight } from "lucide-react";
 import { useUser } from "@/contexts/UserContext";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -110,8 +110,17 @@ export default function DashboardPage() {
   const isInsuranceItem = React.useCallback((item: NewsItem) => {
     if (item.sector === 'assurance') return true;
     if (item.source === 'CGA' || item.flashType === 'CGA') return true;
-    const text = (item.title + " " + (item.description || "")).toLowerCase();
+    const text = (item.title + " " + (item.description || ""))
+      .normalize('NFKC')
+      .toLowerCase()
+      .replace(/[أإآ]/g, 'ا')
+      .replace(/ى/g, 'ي');
+    const hasSectorContext = /(compagnie|entreprise|societe|code|comite general|secteur|prime|police|intermediaire)s?\s+(?:d['’]|des\s+)assurances?|reassurance|réassurance|bancassurance|مؤسسات التامين|شركات التامين|مجلة التامين|اقساط التامين/.test(text);
+    if (!hasSectorContext && /(caisse nationale d['’]assurance maladie|assurance maladie|\bcnam\b|assurance[- ]qualit|التامين علي المرض|الصندوق الوطني للتامين علي المرض|ضمان الجودة)/.test(text)) {
+      return false;
+    }
     return (
+      hasSectorContext ||
       text.includes('assurance') ||
       text.includes('assurances') ||
       text.includes('assureur') ||
@@ -120,10 +129,10 @@ export default function DashboardPage() {
       text.includes('mae') ||
       text.includes('bancassurance') ||
       text.includes('banque-assurance') ||
-      text.includes('تأمين') ||
-      text.includes('التأمين') ||
+      text.includes('تامين') ||
+      text.includes('التامين') ||
       text.includes('مؤمن') ||
-      text.includes('تأمينات')
+      text.includes('تامينات')
     );
   }, []);
 
@@ -231,24 +240,35 @@ export default function DashboardPage() {
     }
   }, []);
 
-  const activeFlash = React.useMemo(() => {
+  const [flashIndex, setFlashIndex] = React.useState(0);
+
+  const flashItems = React.useMemo(() => {
     const cgaNormativeRx = /r[eè]glement|avenant|circulaire|lcb-ft|lab-ft|blanchiment|agr[eé]ment|norme|loi|d[eé]cret|arr[eê]t[eé]|sanction|gel des avoirs|code des assurances/i;
-    // Afficher le flash réglementaire le plus récent, quelle que soit sa source.
-    // Cela évite qu'une annonce de liste plus ancienne masque un nouveau texte JORT.
+    // Conserver tous les flashs pertinents (JORT assurances/conformité, CGA, BCT assurances, listes GAFI/UE) triés du plus récent et priorisant l'assurance.
     return displayableNews
       .filter(n => (
         n.countryListChange ||
         n.isFlash ||
-        n.source === 'JORT' ||
+        (n.source === 'JORT' && isInsuranceItem(n)) ||
         (n.source === 'CGA' && cgaNormativeRx.test(n.title || '')) ||
         (n.source === 'BCT' && isInsuranceItem(n))
       ) && !dismissedFlashIds.includes(n.id))
-      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0];
+      .sort((a, b) => {
+        const dateDiff = new Date(b.date).getTime() - new Date(a.date).getTime();
+        if (dateDiff !== 0) return dateDiff;
+        const assuranceDiff = (isInsuranceItem(b) ? 1 : 0) - (isInsuranceItem(a) ? 1 : 0);
+        if (assuranceDiff !== 0) return assuranceDiff;
+        return 0;
+      });
   }, [displayableNews, dismissedFlashIds, isInsuranceItem]);
+
+  const safeFlashIndex = flashItems.length > 0 ? Math.min(flashIndex, flashItems.length - 1) : 0;
+  const activeFlash = flashItems[safeFlashIndex];
 
   const handleDismissFlash = (id: string) => {
     const updated = [...dismissedFlashIds, id];
     setDismissedFlashIds(updated);
+    setFlashIndex(prev => Math.min(prev, Math.max(0, flashItems.length - 2)));
     if (typeof window !== 'undefined') {
       localStorage.setItem('dismissed_flash_ids', JSON.stringify(updated));
     }
@@ -349,12 +369,12 @@ export default function DashboardPage() {
   );
   const activeFlashChangedCountryCount = activeFlash?.countryListChange
     ? new Set([
-        ...(activeFlash.countryListChange.removedCountries || []),
-        ...(activeFlash.countryListChange.addedCountries || []),
-        ...(!activeFlash.countryListChange.removedCountries?.length && !activeFlash.countryListChange.addedCountries?.length
-          ? activeFlash.countryListChange.countries
-          : []),
-      ]).size
+      ...(activeFlash.countryListChange.removedCountries || []),
+      ...(activeFlash.countryListChange.addedCountries || []),
+      ...(!activeFlash.countryListChange.removedCountries?.length && !activeFlash.countryListChange.addedCountries?.length
+        ? activeFlash.countryListChange.countries
+        : []),
+    ]).size
     : 0;
   const countryListNoteDialogCountries = countryListNoteDialogItem?.countryListChange
     ? resolveCountryMatrixNames(countryListNoteDialogItem.countryListChange.countries)
@@ -1683,13 +1703,13 @@ export default function DashboardPage() {
     const riskRatioText = riskScore !== null
       ? controlledRisks + "/" + totalRisks + " risques sous contrôle (" + riskScore + "%)"
       : riskDataStatus === "empty" ? "Aucun risque enregistré"
-      : riskDataStatus === "error" ? "Source risques indisponible"
-      : "Données risques en cours de chargement";
+        : riskDataStatus === "error" ? "Source risques indisponible"
+          : "Données risques en cours de chargement";
     const documentRatioText = docScore !== null
       ? conformDocs + "/" + totalDocs + " documents validés (" + docScore + "%)"
       : documentsDataStatus === "empty" ? "Aucun document enregistré"
-      : documentsDataStatus === "error" ? "Source documentaire indisponible"
-      : "Données documentaires en cours de chargement";
+        : documentsDataStatus === "error" ? "Source documentaire indisponible"
+          : "Données documentaires en cours de chargement";
     const workflowRatioText = veilleScore !== null
       ? activeWfCount + "/" + requiredWorkflowCount + " flux actifs • " + overdueEvents + " retard(s)"
       : "Source workflows indisponible";
@@ -1788,9 +1808,9 @@ export default function DashboardPage() {
     const statusLabel = compositeScore === null
       ? "DONNÉES INSUFFISANTES"
       : isPartial ? "SCORE PARTIEL"
-      : compositeScore >= 85 ? "SANTÉ CONFORMITÉ OPTIMALE"
-      : compositeScore >= 70 ? "CONFORMITÉ SATISFAISANTE"
-      : "ATTENTION REQUISE";
+        : compositeScore >= 85 ? "SANTÉ CONFORMITÉ OPTIMALE"
+          : compositeScore >= 70 ? "CONFORMITÉ SATISFAISANTE"
+            : "ATTENTION REQUISE";
     const statusBadgeClass = compositeScore === null
       ? "border-slate-500/40 text-slate-300 bg-slate-500/15"
       : isPartial
@@ -2032,6 +2052,29 @@ export default function DashboardPage() {
                     <span className="text-[10px] text-rose-200/80 font-medium">
                       {activeFlash.source === 'JORT' ? 'Détecté le' : 'Publié le'} {format(parseISO(activeFlash.date), 'dd MMMM yyyy', { locale: fr })}
                     </span>
+                    {flashItems.length > 1 && (
+                      <div className="inline-flex items-center gap-1 ml-1 bg-white/10 border border-rose-400/30 rounded-full px-1.5 py-0.5 text-[10px] font-bold text-rose-100">
+                        <button
+                          type="button"
+                          onClick={() => setFlashIndex(prev => (prev - 1 + flashItems.length) % flashItems.length)}
+                          className="hover:text-white p-0.5 rounded-full hover:bg-white/10 transition-colors"
+                          title="Article flash précédent"
+                          aria-label="Article flash précédent"
+                        >
+                          <ChevronLeft className="h-3 w-3" />
+                        </button>
+                        <span className="px-1">{safeFlashIndex + 1}/{flashItems.length}</span>
+                        <button
+                          type="button"
+                          onClick={() => setFlashIndex(prev => (prev + 1) % flashItems.length)}
+                          className="hover:text-white p-0.5 rounded-full hover:bg-white/10 transition-colors"
+                          title="Article flash suivant"
+                          aria-label="Article flash suivant"
+                        >
+                          <ChevronRight className="h-3 w-3" />
+                        </button>
+                      </div>
+                    )}
                   </div>
                   <h4
                     className="text-xs sm:text-sm font-bold text-white leading-snug line-clamp-2 sm:line-clamp-none pr-5 lg:pr-0"
@@ -3644,7 +3687,7 @@ export default function DashboardPage() {
 
                         {item.description && (
                           <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 leading-relaxed">
-                            {item.description}
+                            {showOriginalTitle && item.originalDescription ? item.originalDescription : item.description}
                           </p>
                         )}
                       </div>
