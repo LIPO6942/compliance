@@ -1678,11 +1678,6 @@ async function executeJortSearchTier(
     return { hits, failedCount, totalCount: JORT_SEARCH_QUERIES.length };
 }
 
-const JORT_PUBLIC_HEADERS: Record<string, string> = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-    Accept: 'application/json',
-};
-
 const sleepMs = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 function cleanJortSearchSnippet(raw?: string): string {
