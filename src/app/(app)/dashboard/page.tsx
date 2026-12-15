@@ -2081,11 +2081,11 @@ export default function DashboardPage() {
                     className="text-xs sm:text-sm font-bold text-white leading-snug line-clamp-2 sm:line-clamp-none pr-5 lg:pr-0"
                     title={isInsuranceItem(activeFlash) ? "Texte officiel prioritaire - Secteur Assurances" : undefined}
                   >
-                    {activeFlash.title}
+                    {showOriginalTitle && activeFlash.originalTitle ? activeFlash.originalTitle : activeFlash.title}
                   </h4>
-                  {activeFlash.description && (
-                    <p className="hidden sm:block text-xs text-rose-100/75 line-clamp-1 leading-relaxed">
-                      {activeFlash.description}
+                  {(showOriginalTitle && activeFlash.originalDescription ? activeFlash.originalDescription : activeFlash.description) && (
+                    <p className="hidden sm:block text-xs text-rose-100/75 line-clamp-2 leading-relaxed">
+                      {showOriginalTitle && activeFlash.originalDescription ? activeFlash.originalDescription : activeFlash.description}
                     </p>
                   )}
                   {activeFlash.countryListChange && (
@@ -2143,6 +2143,18 @@ export default function DashboardPage() {
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
                       {activeFlash.openAccessUrl ? (activeFlash.source === 'JORT' ? 'Accès JORT' : 'Accès libre') : 'Consulter'}
+                    </Button>
+                  )}
+                  {activeFlash.source === 'JORT' && activeFlash.url && activeFlash.url !== activeFlash.openAccessUrl && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => window.open(activeFlash.url, '_blank', 'noopener,noreferrer')}
+                      className="h-8 text-xs font-bold text-rose-200 hover:text-white hover:bg-rose-500/20 rounded-xl gap-1.5"
+                      title="Ouvrir le PDF direct sur jort.tn (si connecté)"
+                    >
+                      <FileText className="h-3.5 w-3.5" />
+                      PDF direct
                     </Button>
                   )}
                   {activeFlash.countryListChange && activeFlashCountryNames.length > 0 && (

@@ -999,26 +999,20 @@ function buildJortDirectAndViewerUrls(params: {
     page: number;
     pdfUrl?: string;
     jortUrl?: string;
-    highlightTerm?: string;
 }): { url: string; openAccessUrl: string } {
     const rawPdf = params.pdfUrl?.trim();
     const canonicalPdfUrl = rawPdf && rawPdf.startsWith('https://jort.tn/pdf/')
         ? (rawPdf.endsWith('/') ? rawPdf : rawPdf + '/')
         : 'https://jort.tn/pdf/journal-officiel/' + params.language + '/' + params.year + '/' + params.issueNo + '/';
-    const hashParts = ['page=' + params.page];
-    if (params.highlightTerm && params.highlightTerm.trim()) {
-        hashParts.push('search=' + encodeURIComponent(params.highlightTerm.trim()));
-    }
-    const viewerUrl = 'https://jort.tn/pdfjs/web/viewer?file='
-        + encodeURIComponent(canonicalPdfUrl)
-        + '#' + hashParts.join('&');
-    const directPageUrl = params.jortUrl
+    const canonicalViewUrl = 'https://jort.tn/view/journal-officiel/' + params.language + '/' + params.year + '/' + params.issueNo + '/';
+    const viewPageUrl = params.jortUrl
         ? (params.jortUrl.includes('#') ? params.jortUrl : params.jortUrl + '#page=' + params.page)
-        : (canonicalPdfUrl + '#page=' + params.page);
+        : (canonicalViewUrl + '#page=' + params.page);
 
+    // Ouvrir directement la page web jort.tn/view/... (gère session utilisateur + affichage) plutôt que /pdfjs/web/viewer?file=... qui reste à 0/0 si protégé.
     return {
-        url: directPageUrl,
-        openAccessUrl: viewerUrl,
+        url: canonicalPdfUrl + '#page=' + params.page,
+        openAccessUrl: viewPageUrl,
     };
 }
 
@@ -1037,21 +1031,20 @@ function parseArticleNumbersFromText(text: string): number[] {
 }
 
 function extractLeadingHeadingTitle(snippet: string, articleNum: number): string {
-    const rawTrimmed = toWesternDigits(snippet).trim();
-    const startsTruncatedWithParen = /^\.{2,}[^(\n]*\)/.test(rawTrimmed);
-    const clean = rawTrimmed.replace(/\.{2,}|…/g, ' ').replace(/\s+/g, ' ').trim();
-    const splitRx = new RegExp(`([\\s\\S]*?)\\b(?:الفصل|Article)\\s+${articleNum}\\s*[-–:]\\s*([\\s\\S]*)`, 'i');
-    const match = clean.match(splitRx);
-    if (!match) return clean;
+    const rawTrimmed = cleanSnippetEdges(toWesternDigits(snippet));
+    const splitRx = new RegExp(`([\\s\\S]*?)\\b(?:ا?لفصل|Article)\\s+${articleNum}\\s*[-–:]\\s*([\\s\\S]*)`, 'i');
+    const match = rawTrimmed.match(splitRx);
+    if (!match) return rawTrimmed;
     const rawBefore = (match[1] || '').trim();
-    const beforeHeading = startsTruncatedWithParen || (rawBefore.includes(')') && !rawBefore.includes('('))
+    const beforeHeading = rawBefore.includes(')') && !rawBefore.includes('(')
         ? ''
         : rawBefore;
-    const afterBody = (match[2] || '').trim();
-    if (beforeHeading.length >= 6 && afterBody.length >= 12) {
-        return `${beforeHeading} — ${afterBody}`;
+    // Garder uniquement le titre bref précédant « الفصل N - » s'il existe, afin d'éviter les fragments tronqués du corps.
+    if (beforeHeading.length >= 8) {
+        return beforeHeading;
     }
-    return beforeHeading.length >= 6 ? beforeHeading : (afterBody || clean);
+    const afterBody = (match[2] || '').trim();
+    return afterBody || rawTrimmed;
 }
 
 async function fetchJortFullPagesIfAvailable(
@@ -1271,8 +1264,8 @@ RÈGLES STRICTES :
    - "page": numéro de la page où l'article débute ou figure (entier parmi les pages fournies),
    - "articleNumber": ex. "Article 34", "Article 35", "Articles 34 & 35" ou "Article 45" (exactement d'après les extraits, ou "Dispositions réglementaires" si aucun numéro d'article principal n'apparaît),
    - "codeReference": référence éventuelle citée dans l'article (ex. "Art. 43 Code des assurances" ou "Art. 101 Code des assurances", sinon ""),
-   - "briefTitle": titre bref et clair en français (6 à 14 mots) expliquant l'objet de l'article sans mentionner le numéro de page,
-   - "summary": résumé en français en 1 à 2 phrases précises pour le bandeau de veille réglementaire (sans citer la page),
+   - "briefTitle": titre très bref et lisible en français (5 à 10 mots maximum) expliquant l'objet essentiel, sans citer la page ni tronquer des mots,
+   - "summary": résumé très concis en français (1 seule phrase courte <= 20 mots) pour le bandeau de veille réglementaire (sans citer la page),
    - "highlightTerm": court mot-clé arabe ou français exact présent dans le texte pour le surlignage PDF (ex. "التأمين" ou "مؤسسات التأمين").
 
 Extraits JORT ${issueLabel} :
@@ -1286,55 +1279,74 @@ Réponds UNIQUEMENT par un tableau JSON valide sans texte ni markdown autour.`;
         process.env.GROQ_APIKEY ||
         process.env.GROQ_TOKEN ||
         process.env.NEXT_PUBLIC_GROQ_API_KEY;
-    const geminiKey = process.env.GEMINI_API_KEY?.trim();
+    const geminiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY;
 
     let rawText = '';
     if (groqKey) {
-        try {
-            const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${groqKey}`,
-                },
-                body: JSON.stringify({
-                    model: process.env.GROQ_MODEL || 'qwen/qwen3.8-27b',
-                    messages: [{ role: 'user', content: prompt }],
-                    temperature: 0.1,
-                }),
-                signal: AbortSignal.timeout(4800),
-            });
-            if (res.ok) {
-                const data: any = await res.json();
-                rawText = String(data?.choices?.[0]?.message?.content || '')
-                    .replace(/<think>[\s\S]*?<\/think>/gi, '')
-                    .trim();
+        const groqModels = Array.from(new Set([
+            process.env.GROQ_MODEL?.trim(),
+            'llama-3.3-70b-versatile',
+            'llama-3.1-8b-instant',
+            'qwen/qwen3-32b',
+        ].filter((m): m is string => Boolean(m && m.length > 0))));
+
+        for (const model of groqModels) {
+            try {
+                const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${groqKey}`,
+                    },
+                    body: JSON.stringify({
+                        model,
+                        messages: [{ role: 'user', content: prompt }],
+                        temperature: 0.1,
+                    }),
+                    signal: AbortSignal.timeout(4500),
+                });
+                if (res.ok) {
+                    const data: any = await res.json();
+                    const candidate = String(data?.choices?.[0]?.message?.content || '')
+                        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+                        .trim();
+                    if (candidate) {
+                        rawText = candidate;
+                        break;
+                    }
+                }
+            } catch {
+                // Essayer le modèle suivant ou Gemini.
             }
-        } catch {
-            // Repli vers Gemini ou extraction déterministe.
         }
     }
 
     if (!rawText && geminiKey) {
-        try {
-            const res = await fetch(
-                `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
-                {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        contents: [{ parts: [{ text: prompt }] }],
-                        generationConfig: { temperature: 0.1, responseMimeType: 'application/json' },
-                    }),
-                    signal: AbortSignal.timeout(4800),
+        for (const geminiModel of ['gemini-2.0-flash', 'gemini-1.5-flash']) {
+            try {
+                const res = await fetch(
+                    `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${encodeURIComponent(geminiKey.trim())}`,
+                    {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            contents: [{ parts: [{ text: prompt }] }],
+                            generationConfig: { temperature: 0.1, responseMimeType: 'application/json' },
+                        }),
+                        signal: AbortSignal.timeout(4500),
+                    }
+                );
+                if (res.ok) {
+                    const data: any = await res.json();
+                    const candidate = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+                    if (candidate) {
+                        rawText = candidate;
+                        break;
+                    }
                 }
-            );
-            if (res.ok) {
-                const data: any = await res.json();
-                rawText = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+            } catch {
+                // Repli déterministe.
             }
-        } catch {
-            // Repli déterministe.
         }
     }
 
@@ -1383,8 +1395,9 @@ Réponds UNIQUEMENT par un tableau JSON valide sans texte ni markdown autour.`;
 
 function cleanSnippetEdges(raw: string): string {
     return raw
-        .replace(/^\.{2,}\S*\s+/u, '')
-        .replace(/\s+\S*\.{2,}$/u, '')
+        .replace(/^\.{2,}/u, '')
+        .replace(/\.{2,}$/u, '')
+        .replace(/\s+(?:ا?لفص|ا?لف)\s*$/u, '')
         .replace(/^\s*[-–:]\s*/, '')
         .replace(/…/g, ' ')
         .replace(/\s+/g, ' ')
@@ -1608,8 +1621,8 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
         const issueLabel = 'n°' + issueNumber + ' (' + latestYear + ')';
         const detectionDate = getTunisDate(index?.generated_at);
         const latestPublishedLabel = indexIssueEntry && indexIssueEntry.issue > latestIssue
-            ? 'Dernier JORT vérifié : n°' + String(indexIssueEntry.issue).padStart(3, '0') + ' (' + currentYear + ') sans texte sectoriel détecté ; dernier numéro pertinent : ' + issueLabel + '.'
-            : 'Dernier numéro JORT vérifié : ' + issueLabel + '.';
+            ? 'Dernier JORT vérifié : n°' + String(indexIssueEntry.issue).padStart(3, '0') + ' (' + currentYear + ') sans texte sectoriel ; dernier numéro pertinent : ' + issueLabel
+            : 'Dernier numéro JORT vérifié : ' + issueLabel;
 
         const pageHits = new Map<string, JortPageGroup>();
 
@@ -1742,30 +1755,36 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
 
                 const cleanHeadingPhrases = matchedHeadings
                     .map(h => extractLeadingHeadingTitle(h.snippet, h.articleNum))
-                    .map(cleanSnippetEdges)
-                    .filter(p => p.length >= 12);
+                    .map(p => cleanSnippetEdges(p))
+                    .filter(p => p.length >= 10);
                 const cleanDomainPhrases = group.snippets
                     .slice(0, 2)
                     .map(cleanSnippetEdges)
-                    .filter(Boolean);
-                const combinedArabicSummary = (cleanHeadingPhrases.length > 0
-                    ? [...cleanHeadingPhrases.slice(0, 2), ...cleanDomainPhrases.slice(0, 1)]
-                    : cleanDomainPhrases
+                    .filter(p => p.length >= 12);
+                const rawConciseSource = (cleanHeadingPhrases.length > 0
+                    ? cleanHeadingPhrases.slice(0, 2)
+                    : cleanDomainPhrases.slice(0, 1)
                 ).join(' ; ');
 
-                let frenchBrief = combinedArabicSummary;
-                if (/[\u0600-\u06FF]/.test(combinedArabicSummary)) {
-                    const translated = await translateTextToFrench(combinedArabicSummary.slice(0, 1200));
-                    if (translated?.translated) {
-                        frenchBrief = translated.translated
-                            .replace(/\bchapitres?\s+(\d+)/gi, (_m, n) => `Article ${n}`)
-                            .replace(/\s+/g, ' ')
-                            .trim();
+                let briefText = rawConciseSource;
+                if (/[\u0600-\u06FF]/.test(rawConciseSource)) {
+                    const translated = await translateTextToFrench(rawConciseSource.slice(0, 400));
+                    const candidateFr = translated?.translated
+                        ?.replace(/\bchapitres?\s+(\d+)/gi, (_m, n) => `Article ${n}`)
+                        .replace(/\s+[A-Z]$/g, '')
+                        .replace(/\s+/g, ' ')
+                        .trim();
+                    // Si la traduction automatique produit un fragment tronqué (ex. « du A »), garder l'intitulé arabe propre directement.
+                    if (candidateFr && !/\b(?:du|de|le|la|les)\s+[A-Z]\b/.test(candidateFr)) {
+                        briefText = candidateFr;
                     }
                 }
-                const briefTitle = frenchBrief.length > 125
-                    ? frenchBrief.slice(0, 122).trimEnd() + '…'
-                    : frenchBrief;
+                const briefTitle = briefText.length > 95
+                    ? briefText.slice(0, 92).trimEnd() + '…'
+                    : briefText;
+                const cleanSummary = briefText.length > 160
+                    ? briefText.slice(0, 157).trimEnd() + '…'
+                    : briefText;
 
                 const normAll = normalizeComplianceSearchText([...matchedHeadings.map(h => h.snippet), ...group.snippets].join(' '));
                 const isSectorAssurance = !isFalsePositiveAssuranceContext(normAll) && (
@@ -1779,9 +1798,9 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
                     articleLabel,
                     codeReference: codeRefs[0],
                     briefTitle: briefTitle || group.labels.join(', '),
-                    summary: frenchBrief || combinedArabicSummary,
+                    summary: cleanSummary || rawConciseSource,
                     highlightTerm: group.searchTerms[0] || (group.language === 'ar' ? 'التأمين' : 'assurance'),
-                    excerpt: cleanDomainPhrases.join(' … ') || group.snippets.join(' … '),
+                    excerpt: rawConciseSource || cleanDomainPhrases.join(' … '),
                     isSectorAssurance,
                     isCoreCompliance,
                 };
@@ -1800,27 +1819,26 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
                     page: entry.page,
                     pdfUrl: group.pdfUrl,
                     jortUrl: group.jortUrl,
-                    highlightTerm: entry.highlightTerm,
                 });
 
                 const title = `JORT ${issueLabel} — ${entry.articleLabel} : ${entry.briefTitle}`;
-                const cleanOriginalSnippet = entry.excerpt;
-                const description = `${entry.summary} (${issueLabel}, ${entry.articleLabel} — ${latestPublishedLabel}) ${JORT_INDEXED_EXCERPT_MARKER}${cleanOriginalSnippet}`;
+                const arabicOriginalSnippet = entry.excerpt;
+                const description = entry.summary;
 
                 return {
                     id: `jort:${group.year}:${issueNumber}:${group.language}:p${entry.page}:a${idx}`,
                     title,
-                    originalTitle: `JORT ${issueLabel} — ${entry.articleLabel} : ${cleanOriginalSnippet}`,
+                    originalTitle: `JORT ${issueLabel} — ${entry.articleLabel} : ${arabicOriginalSnippet}`,
                     date: detectionDate,
                     source: 'JORT',
                     description,
-                    originalDescription: `${entry.articleLabel} (${issueLabel}) : ${cleanOriginalSnippet}`,
+                    originalDescription: `${entry.articleLabel} (${issueLabel}) : ${arabicOriginalSnippet}`,
                     translatedTitle: title,
-                    isTranslated: group.language === 'ar',
+                    isTranslated: !/[\u0600-\u06FF]/.test(entry.briefTitle) && group.language === 'ar',
                     originalLanguage: group.language,
                     url,
                     openAccessUrl,
-                    openAccessLabel: 'Accès JORT — ouvrir directement à l’article',
+                    openAccessLabel: `Accès JORT — ${entry.articleLabel} (${issueLabel})`,
                     isHighPriority: true,
                     country: 'TN',
                     sector: entry.isSectorAssurance ? 'assurance' : 'autre',
@@ -1831,7 +1849,7 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             })
             .sort((a, b) => ((b.score || 0) - (a.score || 0)));
 
-        console.log('[NEWS FLOW] JORT (' + searchMode + ') : ' + items.length + ' articles pertinents détectés dans ' + issueLabel + '.');
+        console.log('[NEWS FLOW] JORT (' + searchMode + ') : ' + items.length + ' articles pertinents détectés — ' + latestPublishedLabel + '.');
         return items;
     } catch (error) {
         console.error('[NEWS FLOW] JORT — collecte impossible :', error);
