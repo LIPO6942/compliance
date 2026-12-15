@@ -132,7 +132,8 @@ export default function DashboardPage() {
       text.includes('تامين') ||
       text.includes('التامين') ||
       text.includes('مؤمن') ||
-      text.includes('تامينات')
+      text.includes('تامينات') ||
+      text.includes('ضحايا حوادث المرور')
     );
   }, []);
 
@@ -2136,11 +2137,12 @@ export default function DashboardPage() {
                     <Button
                       variant="ghost"
                       size="sm"
-                      onClick={() => window.open(activeFlash.openAccessUrl || activeFlash.url, '_blank')}
+                      onClick={() => window.open(activeFlash.openAccessUrl || activeFlash.url, '_blank', 'noopener,noreferrer')}
                       className="h-8 text-xs font-bold text-rose-200 hover:text-white hover:bg-rose-500/20 rounded-xl gap-1.5"
+                      title={activeFlash.openAccessLabel || undefined}
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
-                      {activeFlash.openAccessUrl ? 'Accès libre' : 'Consulter'}
+                      {activeFlash.openAccessUrl ? (activeFlash.source === 'JORT' ? 'Accès JORT' : 'Accès libre') : 'Consulter'}
                     </Button>
                   )}
                   {activeFlash.countryListChange && activeFlashCountryNames.length > 0 && (
@@ -3255,7 +3257,11 @@ export default function DashboardPage() {
                       <div
                         key={item.id}
                         className="group/item relative p-4 hover:bg-slate-50/80 dark:hover:bg-slate-800/50 transition-all flex flex-col gap-2"
-                        onClick={(e) => { e.stopPropagation(); if (item.url) window.open(item.url, '_blank'); }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const targetUrl = item.openAccessUrl || item.url;
+                          if (targetUrl) window.open(targetUrl, '_blank', 'noopener,noreferrer');
+                        }}
                       >
                         <div className="flex justify-between items-center">
                           <div className="flex items-center gap-1.5 flex-wrap">
@@ -3312,7 +3318,7 @@ export default function DashboardPage() {
                                 className="text-[8px] font-bold px-1.5 py-0 rounded border border-emerald-300 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 transition-colors"
                                 title={item.openAccessLabel || "Accéder gratuitement au texte intégral depuis une source officielle publique"}
                               >
-                                🔓 Accès libre
+                                🔓 {item.source === 'JORT' ? 'Accès JORT' : 'Accès libre'}
                               </button>
                             )}
                             <span className="text-[9px] font-bold text-slate-400">
@@ -3664,7 +3670,7 @@ export default function DashboardPage() {
                         </div>
 
                         <a
-                          href={item.url || '#'}
+                          href={item.openAccessUrl || item.url || '#'}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="text-sm font-bold text-slate-800 dark:text-slate-100 hover:text-primary transition-colors"

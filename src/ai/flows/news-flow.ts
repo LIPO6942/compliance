@@ -161,9 +161,18 @@ function hasExplicitInsuranceSectorTerms(normalizedText: string): boolean {
         'police d\'assurance', 'primes d\'assurance', 'solvabilité', 'solvabilite', 'prudentiel',
         'مؤسسات التامين', 'شركات التامين', 'شركة تامين', 'مجلة التامين', 'قانون التامين',
         'اقساط التامين', 'نشاط تامين', 'عقد التامين', 'المؤمن لهم', 'الهيئة العامة للتامين',
-        'المعلوم الوحيد على التامينات', 'المعلوم الوحيد علي التامينات', 'اعادة التامين'
+        'المعلوم الوحيد على التامينات', 'المعلوم الوحيد علي التامينات', 'اعادة التامين',
+        'حساب ضمان ضحايا حوادث المرور', 'ضمانات لفائدة ضحايا حوادث المرور', 'ضحايا حوادث المرور'
     ];
     return sectorTerms.some(term => normalizedText.includes(normalizeComplianceSearchText(term)));
+}
+
+function isJortBudgetTableOnly(rawText: string): boolean {
+    const normalized = normalizeComplianceSearchText(rawText);
+    const looksLikeTable = /\|\s*\d[\d\s]{2,}\s*\|/.test(rawText) || normalized.includes(normalizeComplianceSearchText('رقم الفصل |')) || normalized.includes(normalizeComplianceSearchText('بيان المداخيل'));
+    if (!looksLikeTable) return false;
+    const hasNormativeClause = /(?:الفصل\s+(?:\d+|الأول|الاول)\s*[-–]|Article\s+(?:\d+|1er|premier)\s*[-–]|أمر|مرسوم|قرار|تضاف|يلغى|تلغى|ينقح|تنقح|تتكفل|تحدث|يحدث|décret|decret|arrêté|arrete|loi\s+n°)/i.test(rawText);
+    return !hasNormativeClause;
 }
 
 function isFalsePositiveAssuranceContext(normalizedText: string): boolean {
@@ -174,7 +183,11 @@ function isFalsePositiveAssuranceContext(normalizedText: string): boolean {
 }
 
 function isInsuranceComplianceText(title: string, description: string = ''): boolean {
-    const text = normalizeComplianceSearchText(`${title} ${description}`);
+    const rawCombined = `${title} ${description}`;
+    if (isJortText(title, description) && isJortBudgetTableOnly(rawCombined)) {
+        return false;
+    }
+    const text = normalizeComplianceSearchText(rawCombined);
     if (isFalsePositiveAssuranceContext(text)) {
         return false;
     }
@@ -196,7 +209,7 @@ function isInsuranceComplianceText(title: string, description: string = ''): boo
         if (text.includes(normalizeComplianceSearchText('الفوترة'))) {
             return false;
         }
-        if (/\|\s*\d[\d\s]{2,}\s*\|/.test(text) && !/(أمر|مرسوم|قرار|قانون|فصل|décret|decret|arrêté|arrete|loi\b)/i.test(normalizeComplianceSearchText(`${title} ${description}`))) {
+        if (isJortBudgetTableOnly(rawCombined)) {
             return false;
         }
     }
@@ -893,6 +906,7 @@ const fetchFromJortJuridocLegacy = async (): Promise<NewsItem[]> => {
 
 const JORT_DATA_INDEX_URL = 'https://index.jort.tn/';
 const JORT_AUTH_SEARCH_API_URL = 'https://api.jort.tn/v1/search';
+const JORT_AUTH_ISSUES_API_URL = 'https://api.jort.tn/v1/issues/journal-officiel';
 const JORT_PUBLIC_SEARCH_API_URL = 'https://api.jort.tn/search';
 const JORT_INDEXED_EXCERPT_MARKER = 'Extrait indexé : ';
 const JORT_PUBLIC_HEADERS = {
@@ -936,6 +950,484 @@ type JortValidHit = {
     jortUrl?: string;
     pdfUrl?: string;
 };
+
+type JortArticleHeading = {
+    articleNum: number;
+    page: number;
+    snippet: string;
+    normalizedHeading: string;
+    relevantToInsurance: boolean;
+};
+
+type JortPageGroup = {
+    year: number;
+    issue: number;
+    page: number;
+    language: 'ar' | 'fr';
+    snippets: string[];
+    labels: string[];
+    searchTerms: string[];
+    jortUrl?: string;
+    pdfUrl?: string;
+    fullPageText?: string;
+    headings: JortArticleHeading[];
+    prevPageHeadings: JortArticleHeading[];
+};
+
+type JortStructuredArticleEntry = {
+    page: number;
+    articleLabel: string;
+    codeReference?: string;
+    briefTitle: string;
+    summary: string;
+    highlightTerm: string;
+    excerpt: string;
+    isSectorAssurance: boolean;
+    isCoreCompliance: boolean;
+};
+
+function toWesternDigits(value: string): string {
+    return value
+        .replace(/[٠-٩]/g, digit => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)))
+        .replace(/[۰-۹]/g, digit => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)));
+}
+
+function buildJortDirectAndViewerUrls(params: {
+    language: 'ar' | 'fr';
+    year: number;
+    issueNo: string;
+    page: number;
+    pdfUrl?: string;
+    jortUrl?: string;
+    highlightTerm?: string;
+}): { url: string; openAccessUrl: string } {
+    const rawPdf = params.pdfUrl?.trim();
+    const canonicalPdfUrl = rawPdf && rawPdf.startsWith('https://jort.tn/pdf/')
+        ? (rawPdf.endsWith('/') ? rawPdf : rawPdf + '/')
+        : 'https://jort.tn/pdf/journal-officiel/' + params.language + '/' + params.year + '/' + params.issueNo + '/';
+    const hashParts = ['page=' + params.page];
+    if (params.highlightTerm && params.highlightTerm.trim()) {
+        hashParts.push('search=' + encodeURIComponent(params.highlightTerm.trim()));
+    }
+    const viewerUrl = 'https://jort.tn/pdfjs/web/viewer?file='
+        + encodeURIComponent(canonicalPdfUrl)
+        + '#' + hashParts.join('&');
+    const directPageUrl = params.jortUrl
+        ? (params.jortUrl.includes('#') ? params.jortUrl : params.jortUrl + '#page=' + params.page)
+        : (canonicalPdfUrl + '#page=' + params.page);
+
+    return {
+        url: directPageUrl,
+        openAccessUrl: viewerUrl,
+    };
+}
+
+function parseArticleNumbersFromText(text: string): number[] {
+    const clean = toWesternDigits(text);
+    const nums: number[] = [];
+    const rx = /(?:الفصل|Article)\s+(\d+)/gi;
+    let m: RegExpExecArray | null;
+    while ((m = rx.exec(clean)) !== null) {
+        const n = Number(m[1]);
+        if (Number.isFinite(n) && n >= 1 && n <= 999 && !nums.includes(n)) {
+            nums.push(n);
+        }
+    }
+    return nums;
+}
+
+function extractLeadingHeadingTitle(snippet: string, articleNum: number): string {
+    const rawTrimmed = toWesternDigits(snippet).trim();
+    const startsTruncatedWithParen = /^\.{2,}[^(\n]*\)/.test(rawTrimmed);
+    const clean = rawTrimmed.replace(/\.{2,}|…/g, ' ').replace(/\s+/g, ' ').trim();
+    const splitRx = new RegExp(`([\\s\\S]*?)\\b(?:الفصل|Article)\\s+${articleNum}\\s*[-–:]\\s*([\\s\\S]*)`, 'i');
+    const match = clean.match(splitRx);
+    if (!match) return clean;
+    const rawBefore = (match[1] || '').trim();
+    const beforeHeading = startsTruncatedWithParen || (rawBefore.includes(')') && !rawBefore.includes('('))
+        ? ''
+        : rawBefore;
+    const afterBody = (match[2] || '').trim();
+    if (beforeHeading.length >= 6 && afterBody.length >= 12) {
+        return `${beforeHeading} — ${afterBody}`;
+    }
+    return beforeHeading.length >= 6 ? beforeHeading : (afterBody || clean);
+}
+
+async function fetchJortFullPagesIfAvailable(
+    year: number,
+    issueNo: string,
+    language: 'ar' | 'fr',
+    apiKey?: string
+): Promise<Map<number, string>> {
+    const pagesMap = new Map<number, string>();
+    if (!apiKey) return pagesMap;
+    try {
+        const data = await fetchJortJson<any>(
+            `${JORT_AUTH_ISSUES_API_URL}/${language}/${year}/${issueNo}`,
+            `texte complet ${year}/${issueNo}`,
+            { apiKey }
+        );
+        if (Array.isArray(data?.pages)) {
+            data.pages.forEach((p: any, idx: number) => {
+                const pageNum = Number(p?.page ?? idx + 1);
+                const text = typeof p === 'string' ? p : String(p?.text || p?.content || p?.markdown || '');
+                if (pageNum >= 1 && text.trim()) pagesMap.set(pageNum, text.trim());
+            });
+        } else if (typeof data?.markdown === 'string' || typeof data?.content === 'string') {
+            const rawMd = String(data.markdown || data.content);
+            const parts = rawMd.split(/<!--\s*page:(\d+)\s*-->/gi);
+            for (let i = 1; i + 1 < parts.length; i += 2) {
+                const pageNum = Number(parts[i]);
+                const text = (parts[i + 1] || '').trim();
+                if (pageNum >= 1 && text) pagesMap.set(pageNum, text);
+            }
+        }
+    } catch {
+        // Endpoint complet optionnel : repli transparent sur les recherches ciblées.
+    }
+    return pagesMap;
+}
+
+async function enrichJortPagesWithArticleHeaders(
+    pageGroups: JortPageGroup[],
+    searchBaseUrl: string,
+    year: number,
+    issue: number,
+    apiKey?: string
+): Promise<void> {
+    if (pageGroups.length === 0) return;
+    const dominantLang: 'ar' | 'fr' = pageGroups.some(p => p.language === 'ar') ? 'ar' : 'fr';
+    const issueNo = String(issue).padStart(3, '0');
+
+    // 1) Si l'API authentifiée expose le texte complet par page, le récupérer en une requête.
+    const fullPages = await fetchJortFullPagesIfAvailable(year, issueNo, dominantLang, apiKey);
+    if (fullPages.size > 0) {
+        pageGroups.forEach(group => {
+            const cur = fullPages.get(group.page) || '';
+            const prev = fullPages.get(group.page - 1) || '';
+            if (cur) group.fullPageText = (prev ? prev.slice(-700) + '\n' : '') + cur;
+            const parsedNums = parseArticleNumbersFromText(cur);
+            parsedNums.forEach(num => {
+                const rx = new RegExp(`([^\\n]{0,120}\\n?\\s*(?:الفصل|Article)\\s+${num}\\s*[-–:][\\s\\S]{0,600})`, 'i');
+                const seg = cur.match(rx)?.[1] || '';
+                if (seg) {
+                    const norm = normalizeComplianceSearchText(seg);
+                    group.headings.push({
+                        articleNum: num,
+                        page: group.page,
+                        snippet: seg.replace(/\s+/g, ' ').trim(),
+                        normalizedHeading: norm,
+                        relevantToInsurance: hasExplicitInsuranceSectorTerms(norm) || isInsuranceComplianceText('', seg),
+                    });
+                }
+            });
+        });
+        return;
+    }
+
+    // 2) En mode recherche, récupérer les ancres d'articles de l'édition courante puis sonder les articles entourant chaque page.
+    const keyword = dominantLang === 'ar' ? 'الفصل' : 'Article';
+    const anchorsByPage = new Map<number, number[]>();
+    try {
+        const params = new URLSearchParams({
+            q: keyword,
+            collection: 'journal-officiel',
+            lang: dominantLang,
+            year: String(year),
+            sort: 'newest',
+            limit: '100',
+        });
+        const anchorResp = await fetchJortJson<JortSearchResponse>(
+            searchBaseUrl + '?' + params.toString(),
+            'ancres articles JORT',
+            { apiKey }
+        );
+        (anchorResp.results || []).forEach(r => {
+            const rIssue = Number(toWesternDigits(String(r.issue || '')).replace(/\D/g, ''));
+            const rPage = Number(toWesternDigits(String(r.page || '')));
+            if (rIssue !== issue || !Number.isFinite(rPage) || rPage < 1) return;
+            const cleanSnip = decodeHtmlEntities(r.snippet || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+            const headingRx = /(?:ا?لفصل|Article)\s+(\d+)\s*[-–:]/gi;
+            const headingNums: number[] = [];
+            let hm: RegExpExecArray | null;
+            while ((hm = headingRx.exec(toWesternDigits(cleanSnip))) !== null) {
+                const n = Number(hm[1]);
+                if (Number.isFinite(n) && n >= 1 && n <= 999 && !headingNums.includes(n)) headingNums.push(n);
+            }
+            const nums = headingNums.length > 0 ? headingNums : parseArticleNumbersFromText(cleanSnip);
+            if (nums.length > 0) {
+                const existing = anchorsByPage.get(rPage) || [];
+                nums.forEach(n => { if (!existing.includes(n)) existing.push(n); });
+                anchorsByPage.set(rPage, existing);
+            }
+        });
+    } catch {
+        return;
+    }
+
+    const candidateNumbers = new Set<number>();
+    pageGroups.forEach(group => {
+        const snippetNums = group.snippets.flatMap(parseArticleNumbersFromText).filter(n => n <= 200);
+        const pageAnchors = anchorsByPage.get(group.page) || [];
+        const prevAnchors = anchorsByPage.get(group.page - 1) || [];
+        const nextAnchors = anchorsByPage.get(group.page + 1) || [];
+
+        const anchorBase = [...prevAnchors, ...pageAnchors];
+        if (anchorBase.length > 0 || snippetNums.length > 0) {
+            const minA = anchorBase.length > 0
+                ? Math.max(1, Math.min(...anchorBase))
+                : Math.max(1, Math.min(...snippetNums) - 2);
+            const validNext = nextAnchors.filter(n => n >= minA && n <= minA + 10);
+            const maxA = validNext.length > 0
+                ? Math.max(...validNext)
+                : (pageAnchors.length > 0 ? Math.max(...pageAnchors) + 3 : minA + 6);
+            for (let n = minA; n <= maxA && n <= minA + 6; n++) {
+                candidateNumbers.add(n);
+            }
+        }
+    });
+
+    const probeList = Array.from(candidateNumbers).slice(0, 12);
+    if (probeList.length === 0) return;
+
+    const probedByPage = new Map<number, JortArticleHeading[]>();
+    const probeResults = await Promise.allSettled(probeList.map(async num => {
+        const phrase = `"${keyword} ${num} -"`;
+        const params = new URLSearchParams({
+            q: phrase,
+            collection: 'journal-officiel',
+            lang: dominantLang,
+            year: String(year),
+            sort: 'newest',
+            limit: '5',
+        });
+        const resp = await fetchJortJson<JortSearchResponse>(
+            searchBaseUrl + '?' + params.toString(),
+            `article ${num}`,
+            { apiKey }
+        );
+        return { num, results: resp.results || [] };
+    }));
+
+    probeResults.forEach(res => {
+        if (res.status !== 'fulfilled') return;
+        const { num, results } = res.value;
+        results.forEach(r => {
+            const rIssue = Number(toWesternDigits(String(r.issue || '')).replace(/\D/g, ''));
+            const rPage = Number(toWesternDigits(String(r.page || '')));
+            if (rIssue !== issue || !Number.isFinite(rPage) || rPage < 1) return;
+            const cleanSnip = decodeHtmlEntities(r.snippet || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+            const heading: JortArticleHeading = {
+                articleNum: num,
+                page: rPage,
+                snippet: cleanSnip,
+                normalizedHeading: normalizeComplianceSearchText(cleanSnip),
+                relevantToInsurance: hasExplicitInsuranceSectorTerms(normalizeComplianceSearchText(cleanSnip))
+                    || isInsuranceComplianceText('', cleanSnip),
+            };
+            const list = probedByPage.get(rPage) || [];
+            if (!list.some(h => h.articleNum === num)) list.push(heading);
+            probedByPage.set(rPage, list);
+        });
+    });
+
+    pageGroups.forEach(group => {
+        group.headings = (probedByPage.get(group.page) || []).sort((a, b) => a.articleNum - b.articleNum);
+        group.prevPageHeadings = (probedByPage.get(group.page - 1) || []).sort((a, b) => a.articleNum - b.articleNum);
+    });
+}
+
+async function callJortArticleSynthesisAi(
+    pageGroups: JortPageGroup[],
+    issueLabel: string
+): Promise<Array<{
+    page: number;
+    articleNumber: string;
+    codeReference?: string;
+    briefTitle: string;
+    summary: string;
+    highlightTerm?: string;
+}> | null> {
+    if (pageGroups.length === 0) return null;
+
+    const contextPayload = pageGroups.map(g => ({
+        page: g.page,
+        language: g.language,
+        themes: g.labels,
+        domainExcerpts: g.snippets,
+        articleHeadingsOnPage: g.headings.map(h => ({ article: h.articleNum, text: h.snippet })),
+        previousPageEndHeadings: g.prevPageHeadings.slice(-2).map(h => ({ article: h.articleNum, text: h.snippet })),
+        ...(g.fullPageText ? { fullTextExcerpt: g.fullPageText.slice(0, 2600) } : {}),
+    }));
+
+    const prompt = `Tu es un juriste expert en conformité des assurances en Tunisie.
+Voici des extraits officiels du Journal Officiel (${issueLabel}).
+RÈGLES STRICTES :
+1. Ne jamais inventer un numéro d'article ou une disposition absente des extraits fournis.
+2. Identifier chaque article distinct concernant les assurances, la réassurance, l'indemnisation automobile (victimes d'accidents de la circulation), la LCB-FT ou les données personnelles.
+3. Un article qui commence à la fin d'une page (ex. p. 12) et se poursuit en haut de la page suivante (ex. p. 13) doit être fusionné sur SA PAGE DE DÉBUT (ne pas dupliquer le même article).
+4. Pour chaque article retenu, donne :
+   - "page": numéro de la page où l'article débute ou figure (entier parmi les pages fournies),
+   - "articleNumber": ex. "Article 34", "Article 35", "Articles 34 & 35" ou "Article 45" (exactement d'après les extraits, ou "Dispositions réglementaires" si aucun numéro d'article principal n'apparaît),
+   - "codeReference": référence éventuelle citée dans l'article (ex. "Art. 43 Code des assurances" ou "Art. 101 Code des assurances", sinon ""),
+   - "briefTitle": titre bref et clair en français (6 à 14 mots) expliquant l'objet de l'article sans mentionner le numéro de page,
+   - "summary": résumé en français en 1 à 2 phrases précises pour le bandeau de veille réglementaire (sans citer la page),
+   - "highlightTerm": court mot-clé arabe ou français exact présent dans le texte pour le surlignage PDF (ex. "التأمين" ou "مؤسسات التأمين").
+
+Extraits JORT ${issueLabel} :
+${JSON.stringify(contextPayload, null, 2)}
+
+Réponds UNIQUEMENT par un tableau JSON valide sans texte ni markdown autour.`;
+
+    const groqKey =
+        process.env.GROQ_API_KEY ||
+        process.env.GROQ_KEY ||
+        process.env.GROQ_APIKEY ||
+        process.env.GROQ_TOKEN ||
+        process.env.NEXT_PUBLIC_GROQ_API_KEY;
+    const geminiKey = process.env.GEMINI_API_KEY?.trim();
+
+    let rawText = '';
+    if (groqKey) {
+        try {
+            const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${groqKey}`,
+                },
+                body: JSON.stringify({
+                    model: process.env.GROQ_MODEL || 'qwen/qwen3.8-27b',
+                    messages: [{ role: 'user', content: prompt }],
+                    temperature: 0.1,
+                }),
+                signal: AbortSignal.timeout(4800),
+            });
+            if (res.ok) {
+                const data: any = await res.json();
+                rawText = String(data?.choices?.[0]?.message?.content || '')
+                    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+                    .trim();
+            }
+        } catch {
+            // Repli vers Gemini ou extraction déterministe.
+        }
+    }
+
+    if (!rawText && geminiKey) {
+        try {
+            const res = await fetch(
+                `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+                {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        contents: [{ parts: [{ text: prompt }] }],
+                        generationConfig: { temperature: 0.1, responseMimeType: 'application/json' },
+                    }),
+                    signal: AbortSignal.timeout(4800),
+                }
+            );
+            if (res.ok) {
+                const data: any = await res.json();
+                rawText = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+            }
+        } catch {
+            // Repli déterministe.
+        }
+    }
+
+    if (!rawText) return null;
+    try {
+        const jsonMatch = rawText.match(/\[[\s\S]*\]/);
+        const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : rawText);
+        if (!Array.isArray(parsed) || parsed.length === 0) return null;
+
+        const validPages = new Set(pageGroups.map(g => g.page));
+        const validNums = new Set<number>();
+        pageGroups.forEach(g => {
+            g.headings.forEach(h => validNums.add(h.articleNum));
+            g.prevPageHeadings.forEach(h => validNums.add(h.articleNum));
+            parseArticleNumbersFromText(g.snippets.join(' ')).forEach(n => validNums.add(n));
+        });
+
+        const cleaned = parsed
+            .filter((entry: any) =>
+                entry
+                && typeof entry.briefTitle === 'string'
+                && entry.briefTitle.trim().length >= 8
+                && validPages.has(Number(entry.page))
+            )
+            .map((entry: any) => {
+                const rawArt = String(entry.articleNumber || '').trim();
+                const mentionedNums = parseArticleNumbersFromText(rawArt);
+                const safeArticle = mentionedNums.length === 0 || mentionedNums.every(n => validNums.has(n))
+                    ? (rawArt || 'Dispositions réglementaires')
+                    : 'Dispositions réglementaires';
+                return {
+                    page: Number(entry.page),
+                    articleNumber: safeArticle,
+                    codeReference: typeof entry.codeReference === 'string' && entry.codeReference.trim() ? entry.codeReference.trim() : undefined,
+                    briefTitle: String(entry.briefTitle).replace(/\(p\.\s*\d+\)/gi, '').trim(),
+                    summary: String(entry.summary || entry.briefTitle).replace(/\bpage\s+\d+\b/gi, '').trim(),
+                    highlightTerm: typeof entry.highlightTerm === 'string' && entry.highlightTerm.trim() ? entry.highlightTerm.trim() : undefined,
+                };
+            });
+
+        return cleaned.length > 0 ? cleaned : null;
+    } catch {
+        return null;
+    }
+}
+
+function cleanSnippetEdges(raw: string): string {
+    return raw
+        .replace(/^\.{2,}\S*\s+/u, '')
+        .replace(/\s+\S*\.{2,}$/u, '')
+        .replace(/^\s*[-–:]\s*/, '')
+        .replace(/…/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+function extractCodeInsuranceRefs(rawText: string): string[] {
+    const clean = toWesternDigits(rawText);
+    const refs: string[] = [];
+    const rx = /(?:الفصل|Article)\s+(\d+)\s+(?:من\s+مجلة\s+الت[أا]مين|du\s+code\s+des\s+assurances)/gi;
+    let m: RegExpExecArray | null;
+    while ((m = rx.exec(clean)) !== null) {
+        const ref = `Art. ${m[1]} Code des assurances`;
+        if (!refs.includes(ref)) refs.push(ref);
+    }
+    return refs;
+}
+
+function selectRelevantArticleHeadings(group: JortPageGroup): JortArticleHeading[] {
+    const domainNormalized = normalizeComplianceSearchText(group.snippets.join(' '));
+    const domainTokens = domainNormalized
+        .split(/\s+/)
+        .filter(t => t.length >= 4 && !['التامين', 'تامين', 'الفصل', 'مجلة', 'العمل', 'قانون'].includes(t));
+
+    // Filtrer les articles non pertinents explicitement identifiés par leur titre (ex: lait, TVA maritime, dons, solidarité générique).
+    const directlyRelevant = group.headings.filter(h => {
+        if (h.relevantToInsurance) return true;
+        // Détecter un lien direct par chevauchement de locution d'ouverture (ex. "تتكفل الدولة" sur Art. 45).
+        const headingBody = h.normalizedHeading.split(/[-–:]/).slice(1).join(' ').trim();
+        const sharedCount = domainTokens.filter(tok => headingBody.includes(tok) || h.normalizedHeading.includes(tok)).length;
+        return sharedCount >= 2;
+    });
+
+    if (directlyRelevant.length > 0) return directlyRelevant;
+
+    // Si aucun article sur la page courante ne correspond mais qu'un article pertinent de la page précédente déborde (ex: Art. 45 p.12 -> p.13)
+    const prevRelevant = group.prevPageHeadings.filter(h => {
+        if (h.relevantToInsurance) return true;
+        const sharedCount = domainTokens.filter(tok => h.normalizedHeading.includes(tok)).length;
+        return sharedCount >= 2;
+    });
+    return prevRelevant;
+}
 
 async function fetchJortJson<T>(
     url: string,
@@ -994,10 +1486,6 @@ async function executeJortSearchTier(
     currentYear: number,
     apiKey?: string
 ): Promise<{ hits: JortValidHit[]; failedCount: number; totalCount: number }> {
-    const toWesternDigits = (value: string) => value
-        .replace(/[٠-٩]/g, digit => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)))
-        .replace(/[۰-۹]/g, digit => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)));
-
     const searchResponses = await Promise.allSettled(JORT_SEARCH_QUERIES.map(async query => {
         const params = new URLSearchParams({
             q: query.query,
@@ -1123,16 +1611,7 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             ? 'Dernier JORT vérifié : n°' + String(indexIssueEntry.issue).padStart(3, '0') + ' (' + currentYear + ') sans texte sectoriel détecté ; dernier numéro pertinent : ' + issueLabel + '.'
             : 'Dernier numéro JORT vérifié : ' + issueLabel + '.';
 
-        const pageHits = new Map<string, {
-            year: number;
-            issue: number;
-            page: number;
-            language: 'ar' | 'fr';
-            snippets: string[];
-            labels: string[];
-            jortUrl?: string;
-            pdfUrl?: string;
-        }>();
+        const pageHits = new Map<string, JortPageGroup>();
 
         validHits
             .filter(hit => hit.year === latestYear && hit.issue === latestIssue)
@@ -1147,13 +1626,17 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
                         language: hit.language,
                         snippets: [hit.snippet],
                         labels: [hit.query.label],
+                        searchTerms: [hit.query.query],
                         jortUrl: hit.jortUrl,
                         pdfUrl: hit.pdfUrl,
+                        headings: [],
+                        prevPageHeadings: [],
                     });
                     return;
                 }
 
                 if (!existing.labels.includes(hit.query.label)) existing.labels.push(hit.query.label);
+                if (!existing.searchTerms.includes(hit.query.query)) existing.searchTerms.push(hit.query.query);
                 if (hit.language === existing.language) {
                     if (!existing.snippets.includes(hit.snippet) && existing.snippets.length < 3) existing.snippets.push(hit.snippet);
                     if (!existing.jortUrl && hit.jortUrl) existing.jortUrl = hit.jortUrl;
@@ -1162,56 +1645,193 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
                     // Garder le texte arabe comme référence sans dupliquer la page.
                     existing.language = 'ar';
                     existing.snippets = [hit.snippet];
+                    existing.searchTerms = [hit.query.query];
                     existing.jortUrl = hit.jortUrl;
                     existing.pdfUrl = hit.pdfUrl;
                 }
             });
 
-        const items = Array.from(pageHits.values())
-            .sort((a, b) => a.page - b.page)
-            .map((hit): NewsItem => {
-                const issueNo = String(hit.issue).padStart(3, '0');
-                const lakePdfUrl = 'https://lake.jort.tn/journal-officiel/' + hit.language + '/' + hit.year + '/' + issueNo + '.pdf';
-                const pageUrl = (hit.pdfUrl || lakePdfUrl) + '#page=' + hit.page;
-                const excerpt = hit.snippets.slice(0, 2).join(' … ');
-                const normalizedExcerpt = normalizeComplianceSearchText(excerpt);
-                const isSectorAssurance = !isFalsePositiveAssuranceContext(normalizedExcerpt) && (
-                    hasExplicitInsuranceSectorTerms(normalizedExcerpt)
-                    || /assurance|reassurance|réassurance|bancassurance|cga|تامين|التامين/.test(normalizedExcerpt)
-                );
-                const isCoreCompliance = /(blanchiment|financement du terrorisme|lcb-ft|lab-ft|ctaf|cnlct|غسل الاموال|تمويل الارهاب|لجنة التحاليل المالية)/.test(normalizedExcerpt);
-                const sector = isSectorAssurance ? 'assurance' as const : 'autre' as const;
-                const isTableRow = /\|\s*\d[\d\s]{2,}\s*\|/.test(excerpt);
+        const orderedGroups = Array.from(pageHits.values())
+            .filter(g => !isJortBudgetTableOnly(g.snippets.join(' ')))
+            .sort((a, b) => a.page - b.page);
 
-                const normalizedTitleExcerpt = !/[\u0600-\u06FF]/.test(excerpt)
-                    ? (excerpt.length > 110 ? excerpt.slice(0, 107).trimEnd() + '…' : excerpt)
-                    : hit.labels.join(', ');
+        const activeSearchBase = searchMode === 'auth-api' ? JORT_AUTH_SEARCH_API_URL : JORT_PUBLIC_SEARCH_API_URL;
+        await enrichJortPagesWithArticleHeaders(
+            orderedGroups,
+            activeSearchBase,
+            latestYear,
+            latestIssue,
+            searchMode === 'auth-api' ? apiKey : undefined
+        );
+
+        // Synthèse IA (Groq / Gemini) pour identifier les numéros d'articles exacts et produire un résumé bref
+        const aiEntries = await callJortArticleSynthesisAi(orderedGroups, issueLabel);
+        const structuredEntries: JortStructuredArticleEntry[] = [];
+
+        if (aiEntries && aiEntries.length > 0) {
+            const seenKeys = new Set<string>();
+            aiEntries.forEach((aiEntry, idx) => {
+                const group = orderedGroups.find(g => g.page === aiEntry.page);
+                if (!group) return;
+                const dedupKey = `${aiEntry.page}:${normalizeComplianceSearchText(aiEntry.articleNumber)}`;
+                if (seenKeys.has(dedupKey)) return;
+                seenKeys.add(dedupKey);
+
+                const rawCombined = [...group.headings.map(h => h.snippet), ...group.snippets].join(' … ');
+                const normCombined = normalizeComplianceSearchText(rawCombined + ' ' + aiEntry.briefTitle + ' ' + aiEntry.summary);
+                const isSectorAssurance = !isFalsePositiveAssuranceContext(normCombined) && (
+                    hasExplicitInsuranceSectorTerms(normCombined)
+                    || /assurance|reassurance|réassurance|bancassurance|cga|victimes d'accidents|تامين|التامين|ضحايا حوادث المرور/.test(normCombined)
+                );
+                const isCoreCompliance = /(blanchiment|financement du terrorisme|lcb-ft|lab-ft|ctaf|cnlct|غسل الاموال|تمويل الارهاب|لجنة التحاليل المالية)/.test(normCombined);
+                const articleLabel = aiEntry.codeReference
+                    ? `${aiEntry.articleNumber} (${aiEntry.codeReference})`
+                    : aiEntry.articleNumber;
+
+                structuredEntries.push({
+                    page: group.page,
+                    articleLabel,
+                    codeReference: aiEntry.codeReference,
+                    briefTitle: aiEntry.briefTitle,
+                    summary: aiEntry.summary,
+                    highlightTerm: aiEntry.highlightTerm || group.searchTerms[0] || (group.language === 'ar' ? 'التأمين' : 'assurance'),
+                    excerpt: group.snippets[0] || rawCombined.slice(0, 350),
+                    isSectorAssurance,
+                    isCoreCompliance,
+                });
+                void idx;
+            });
+        }
+
+        // Repli déterministe si l'IA n'a pas renvoyé de synthèse : fusion des suites sur pages consécutives et traduction des intitulés d'articles
+        if (structuredEntries.length === 0) {
+            const mergedGroups: JortPageGroup[] = [];
+            for (const group of orderedGroups) {
+                const prev = mergedGroups[mergedGroups.length - 1];
+                const ownHeadings = group.headings.filter(h =>
+                    h.relevantToInsurance
+                    || normalizeComplianceSearchText(group.snippets.join(' ')).split(/\s+/).filter(t => t.length >= 4 && h.normalizedHeading.includes(t)).length >= 2
+                );
+                if (prev && group.page === prev.page + 1 && ownHeadings.length === 0) {
+                    const prevNums = selectRelevantArticleHeadings(prev).map(h => h.articleNum);
+                    const curPrevRefs = group.prevPageHeadings.map(h => h.articleNum);
+                    if (prevNums.some(n => curPrevRefs.includes(n)) || selectRelevantArticleHeadings(prev).length > 0) {
+                        prev.snippets = Array.from(new Set([...prev.snippets, ...group.snippets])).slice(0, 4);
+                        continue;
+                    }
+                }
+                mergedGroups.push({ ...group });
+            }
+
+            const translatedDeterministics = await Promise.all(mergedGroups.map(async (group): Promise<JortStructuredArticleEntry> => {
+                const matchedHeadings = selectRelevantArticleHeadings(group);
+                const articleNums = matchedHeadings
+                    .map(h => h.articleNum)
+                    .filter((v, i, arr) => arr.indexOf(v) === i)
+                    .sort((a, b) => a - b);
+
+                const codeRefs = extractCodeInsuranceRefs([...group.snippets, ...matchedHeadings.map(h => h.snippet)].join(' '));
+                const baseArticleLabel = articleNums.length === 1
+                    ? `Article ${articleNums[0]}`
+                    : articleNums.length > 1
+                        ? `Articles ${articleNums.join(' & ')}`
+                        : 'Dispositions réglementaires';
+                const articleLabel = codeRefs.length > 0
+                    ? `${baseArticleLabel} (${codeRefs[0]})`
+                    : baseArticleLabel;
+
+                const cleanHeadingPhrases = matchedHeadings
+                    .map(h => extractLeadingHeadingTitle(h.snippet, h.articleNum))
+                    .map(cleanSnippetEdges)
+                    .filter(p => p.length >= 12);
+                const cleanDomainPhrases = group.snippets
+                    .slice(0, 2)
+                    .map(cleanSnippetEdges)
+                    .filter(Boolean);
+                const combinedArabicSummary = (cleanHeadingPhrases.length > 0
+                    ? [...cleanHeadingPhrases.slice(0, 2), ...cleanDomainPhrases.slice(0, 1)]
+                    : cleanDomainPhrases
+                ).join(' ; ');
+
+                let frenchBrief = combinedArabicSummary;
+                if (/[\u0600-\u06FF]/.test(combinedArabicSummary)) {
+                    const translated = await translateTextToFrench(combinedArabicSummary.slice(0, 1200));
+                    if (translated?.translated) {
+                        frenchBrief = translated.translated
+                            .replace(/\bchapitres?\s+(\d+)/gi, (_m, n) => `Article ${n}`)
+                            .replace(/\s+/g, ' ')
+                            .trim();
+                    }
+                }
+                const briefTitle = frenchBrief.length > 125
+                    ? frenchBrief.slice(0, 122).trimEnd() + '…'
+                    : frenchBrief;
+
+                const normAll = normalizeComplianceSearchText([...matchedHeadings.map(h => h.snippet), ...group.snippets].join(' '));
+                const isSectorAssurance = !isFalsePositiveAssuranceContext(normAll) && (
+                    hasExplicitInsuranceSectorTerms(normAll)
+                    || /assurance|reassurance|réassurance|bancassurance|cga|تامين|التامين|ضحايا حوادث المرور/.test(normAll)
+                );
+                const isCoreCompliance = /(blanchiment|financement du terrorisme|lcb-ft|lab-ft|ctaf|cnlct|غسل الاموال|تمويل الارهاب|لجنة التحاليل المالية)/.test(normAll);
 
                 return {
-                    id: 'jort:' + hit.year + ':' + issueNo + ':' + hit.language + ':p' + hit.page,
-                    title: 'JORT ' + issueLabel + ' (p. ' + hit.page + ') — ' + normalizedTitleExcerpt,
-                    originalTitle: 'JORT ' + issueLabel + ' (p. ' + hit.page + ') : ' + excerpt,
+                    page: group.page,
+                    articleLabel,
+                    codeReference: codeRefs[0],
+                    briefTitle: briefTitle || group.labels.join(', '),
+                    summary: frenchBrief || combinedArabicSummary,
+                    highlightTerm: group.searchTerms[0] || (group.language === 'ar' ? 'التأمين' : 'assurance'),
+                    excerpt: cleanDomainPhrases.join(' … ') || group.snippets.join(' … '),
+                    isSectorAssurance,
+                    isCoreCompliance,
+                };
+            }));
+
+            structuredEntries.push(...translatedDeterministics);
+        }
+
+        const items = structuredEntries
+            .map((entry, idx): NewsItem => {
+                const group = orderedGroups.find(g => g.page === entry.page) || orderedGroups[0];
+                const { url, openAccessUrl } = buildJortDirectAndViewerUrls({
+                    language: group.language,
+                    year: group.year,
+                    issueNo: issueNumber,
+                    page: entry.page,
+                    pdfUrl: group.pdfUrl,
+                    jortUrl: group.jortUrl,
+                    highlightTerm: entry.highlightTerm,
+                });
+
+                const title = `JORT ${issueLabel} — ${entry.articleLabel} : ${entry.briefTitle}`;
+                const cleanOriginalSnippet = entry.excerpt;
+                const description = `${entry.summary} (${issueLabel}, ${entry.articleLabel} — ${latestPublishedLabel}) ${JORT_INDEXED_EXCERPT_MARKER}${cleanOriginalSnippet}`;
+
+                return {
+                    id: `jort:${group.year}:${issueNumber}:${group.language}:p${entry.page}:a${idx}`,
+                    title,
+                    originalTitle: `JORT ${issueLabel} — ${entry.articleLabel} : ${cleanOriginalSnippet}`,
                     date: detectionDate,
                     source: 'JORT',
-                    description: 'Extrait détecté automatiquement (' + (searchMode === 'auth-api' ? 'API officielle JORT' : 'API publique JORT') + ') dans le numéro ' + issueLabel
-                        + ', page ' + hit.page + ' (' + (hit.language === 'ar' ? 'texte arabe' : 'texte français')
-                        + '). Thème repéré : ' + hit.labels.join(', ')
-                        + '. ' + latestPublishedLabel
-                        + ' ' + JORT_INDEXED_EXCERPT_MARKER + excerpt,
-                    url: hit.jortUrl || pageUrl,
-                    openAccessUrl: pageUrl,
-                    openAccessLabel: 'PDF officiel JORT — ouvrir à la page détectée',
+                    description,
+                    originalDescription: `${entry.articleLabel} (${issueLabel}) : ${cleanOriginalSnippet}`,
+                    translatedTitle: title,
+                    isTranslated: group.language === 'ar',
+                    originalLanguage: group.language,
+                    url,
+                    openAccessUrl,
+                    openAccessLabel: 'Accès JORT — ouvrir directement à l’article',
                     isHighPriority: true,
                     country: 'TN',
-                    sector,
-                    score: (isSectorAssurance ? 2 : 0) + (!isTableRow ? 1 : 0),
-                    isFlash: isSectorAssurance || (isCoreCompliance && !isTableRow),
-                    flashType: isSectorAssurance || (isCoreCompliance && !isTableRow) ? 'JORT' : undefined,
+                    sector: entry.isSectorAssurance ? 'assurance' : 'autre',
+                    score: (entry.isSectorAssurance ? 2 : 0) + 1,
+                    isFlash: entry.isSectorAssurance || entry.isCoreCompliance,
+                    flashType: entry.isSectorAssurance || entry.isCoreCompliance ? 'JORT' : undefined,
                 };
             })
             .sort((a, b) => ((b.score || 0) - (a.score || 0)));
 
-        console.log('[NEWS FLOW] JORT (' + searchMode + ') : ' + items.length + ' pages pertinentes détectées dans ' + issueLabel + '.');
+        console.log('[NEWS FLOW] JORT (' + searchMode + ') : ' + items.length + ' articles pertinents détectés dans ' + issueLabel + '.');
         return items;
     } catch (error) {
         console.error('[NEWS FLOW] JORT — collecte impossible :', error);
@@ -1660,30 +2280,25 @@ async function translateNewsItem(item: NewsItem): Promise<NewsItem> {
         };
     }
 
-    // Cas JORT : traduire uniquement l'extrait arabe indexé afin que l'auto-détection de langue fonctionne fiablement
-    if (item.source === 'JORT' && /[\u0600-\u06FF]/.test(item.description || '')) {
+    // Cas JORT : la synthèse/titre est déjà structurée par article; ne traduire l'extrait arabe que si besoin sans écraser le titre
+    if (item.source === 'JORT') {
         const desc = item.description || '';
         const markerIndex = desc.indexOf(JORT_INDEXED_EXCERPT_MARKER);
         const prefix = markerIndex >= 0 ? desc.slice(0, markerIndex + JORT_INDEXED_EXCERPT_MARKER.length) : '';
         const excerpt = (markerIndex >= 0 ? desc.slice(markerIndex + JORT_INDEXED_EXCERPT_MARKER.length) : desc).trim();
-        const translation = await translateTextToFrench(excerpt.slice(0, 3500));
-        if (translation?.translated) {
-            const cleanTranslated = translation.translated.replace(/\s+/g, ' ').trim();
-            const issuePrefix = item.title.split('—')[0].trim();
-            const shortSummary = cleanTranslated.length > 125
-                ? cleanTranslated.slice(0, 122).trimEnd() + '…'
-                : cleanTranslated;
-            return {
-                ...item,
-                originalTitle: item.originalTitle || `${issuePrefix} : ${excerpt}`,
-                originalDescription: desc,
-                title: `${issuePrefix} — ${shortSummary}`,
-                description: `${prefix}${cleanTranslated}`,
-                translatedTitle: `${issuePrefix} — ${shortSummary}`,
-                isTranslated: true,
-                originalLanguage: translation.sourceLang,
-                sector: isInsurance ? 'assurance' : item.sector,
-            };
+        if (/[\u0600-\u06FF]/.test(excerpt)) {
+            const translation = await translateTextToFrench(excerpt.slice(0, 3500));
+            if (translation?.translated) {
+                const cleanTranslated = translation.translated.replace(/\s+/g, ' ').trim();
+                return {
+                    ...item,
+                    originalDescription: item.originalDescription || desc,
+                    description: `${prefix}${cleanTranslated}`,
+                    isTranslated: true,
+                    originalLanguage: item.originalLanguage || translation.sourceLang,
+                    sector: isInsurance ? 'assurance' : item.sector,
+                };
+            }
         }
         return {
             ...item,
