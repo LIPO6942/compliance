@@ -2151,10 +2151,10 @@ export default function DashboardPage() {
                       size="sm"
                       onClick={() => window.open(activeFlash.url, '_blank', 'noopener,noreferrer')}
                       className="h-8 text-xs font-bold text-rose-200 hover:text-white hover:bg-rose-500/20 rounded-xl gap-1.5"
-                      title="Ouvrir le PDF direct sur jort.tn (si connecté)"
+                      title="Ouvrir le texte web sur jort.tn positionné sur l'article"
                     >
                       <FileText className="h-3.5 w-3.5" />
-                      PDF direct
+                      Texte JORT
                     </Button>
                   )}
                   {activeFlash.countryListChange && activeFlashCountryNames.length > 0 && (
