@@ -24,7 +24,7 @@ import { useDocumentTypes } from "@/contexts/DocumentTypesContext";
 import { useIdentifiedRegulations } from "@/contexts/IdentifiedRegulationsContext";
 import { useMatrixConfig } from "@/contexts/MatrixConfigContext";
 import { parseCountryListMatrixNotes, resolveCountryMatrixNames, type CountryListMatrixNote } from "@/lib/country-list-notes";
-import type { RiskMappingItem, ActivityItem, ComplianceTask, ActionItem, NewsItem } from "@/types/compliance";
+import type { RiskMappingItem, ActivityItem, ComplianceTask, ActionItem, NewsItem, JortArticleFullTextResult } from "@/types/compliance";
 import { useRouter } from "next/navigation";
 import { Logo } from "@/components/icons/Logo";
 import { useNews } from "@/contexts/NewsContext";
@@ -38,9 +38,9 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { cn } from "@/lib/utils";
 import { useTimeline } from "@/contexts/TimelineContext";
 import { TimelineCard } from "@/components/timeline/TimelineCard";
-import { summarizeNewsAction } from "./actions";
+import { getJortArticleFullTextAction, summarizeNewsAction } from "./actions";
 import { useToast } from "@/hooks/use-toast";
-import { Sparkles, Calendar as CalendarIcon, Check, Clock, ChevronLeft, ChevronRight } from "lucide-react";
+import { Sparkles, Calendar as CalendarIcon, Check, Clock, ChevronLeft, ChevronRight, Copy } from "lucide-react";
 import { useUser } from "@/contexts/UserContext";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -67,6 +67,13 @@ export default function DashboardPage() {
   const [savingCountryListKey, setSavingCountryListKey] = React.useState<string | null>(null);
   const [countryListNoteDialogItem, setCountryListNoteDialogItem] = React.useState<NewsItem | null>(null);
   const [isCountryListNoteDialogOpen, setIsCountryListNoteDialogOpen] = React.useState(false);
+  const [isJortModalOpen, setIsJortModalOpen] = React.useState(false);
+  const [selectedJortItem, setSelectedJortItem] = React.useState<NewsItem | null>(null);
+  const [jortArticleLoading, setJortArticleLoading] = React.useState(false);
+  const [jortArticleData, setJortArticleData] = React.useState<JortArticleFullTextResult | null>(null);
+  const [jortViewMode, setJortViewMode] = React.useState<'bilingual' | 'ar' | 'fr'>('bilingual');
+  const [jortCopied, setJortCopied] = React.useState(false);
+  const jortArticleCacheRef = React.useRef<Record<string, JortArticleFullTextResult>>({});
   const [selectedCountryListNames, setSelectedCountryListNames] = React.useState<string[]>([]);
   const [isMobileFlashActionsOpen, setIsMobileFlashActionsOpen] = React.useState(false);
 
@@ -441,6 +448,87 @@ export default function DashboardPage() {
     } catch { }
     setIsNewsModalOpen(false);
     router.push('/regulatory-watch');
+  };
+
+  const handleOpenJortArticleModal = async (item: NewsItem) => {
+    setSelectedJortItem(item);
+    setJortCopied(false);
+    setJortViewMode('bilingual');
+    setIsJortModalOpen(true);
+
+    const cacheKey = item.id || item.title;
+    const cached = jortArticleCacheRef.current[cacheKey];
+    if (cached) {
+      setJortArticleData(cached);
+      setJortArticleLoading(false);
+      return;
+    }
+
+    setJortArticleData(null);
+    setJortArticleLoading(true);
+    try {
+      const result = await getJortArticleFullTextAction(item);
+      jortArticleCacheRef.current[cacheKey] = result;
+      setJortArticleData(result);
+    } catch {
+      setJortArticleData({
+        articleLabel: item.title || "Article JORT",
+        issueLabel: "JORT",
+        date: item.date || "",
+        arabicText: item.originalDescription || item.description || "Contenu indisponible.",
+        frenchSummary: item.description || "",
+        frenchTranslation: item.description || "",
+        coverage: "partial",
+        sourceMode: "cached-metadata",
+        officialUrl: item.url,
+        error: "Impossible de charger l'article complet pour le moment.",
+      });
+    } finally {
+      setJortArticleLoading(false);
+    }
+  };
+
+  const buildEnrichedJortNewsItem = (item: NewsItem): NewsItem => {
+    if (!jortArticleData) return item;
+    const fullAr = [
+      jortArticleData.arabicHeading,
+      jortArticleData.arabicText,
+      ...(jortArticleData.additionalClauses || []),
+    ].filter(Boolean).join('\n\n');
+    return {
+      ...item,
+      description: jortArticleData.frenchSummary || item.description,
+      originalDescription: fullAr || item.originalDescription,
+    };
+  };
+
+  const handleCopyJortArticle = async () => {
+    if (!jortArticleData) return;
+    const parts = [
+      `${selectedJortItem?.title || `${jortArticleData.articleLabel} — JORT ${jortArticleData.issueLabel}`}`,
+      jortArticleData.frenchSummary ? `\nRésumé (FR) :\n${jortArticleData.frenchSummary}` : '',
+      jortArticleData.arabicHeading ? `\n${jortArticleData.arabicHeading}` : '',
+      `\nTexte officiel (AR) :\n${jortArticleData.arabicText}`,
+      ...(jortArticleData.additionalClauses?.length
+        ? [`\nDispositions complémentaires :\n${jortArticleData.additionalClauses.join('\n\n')}`]
+        : []),
+      jortArticleData.frenchTranslation ? `\nTraduction française :\n${jortArticleData.frenchTranslation}` : '',
+    ].filter(Boolean).join('\n');
+    try {
+      await navigator.clipboard.writeText(parts);
+      setJortCopied(true);
+      toast({
+        title: "Article JORT copié",
+        description: "Le texte complet de l'article et sa traduction ont été copiés.",
+      });
+      setTimeout(() => setJortCopied(false), 2500);
+    } catch {
+      toast({
+        variant: "destructive",
+        title: "Copie impossible",
+        description: "Le navigateur a bloqué l'accès au presse-papier.",
+      });
+    }
   };
 
   const isRegulatoryDocumentItem = React.useCallback((item: NewsItem): boolean => {
@@ -2133,29 +2221,30 @@ export default function DashboardPage() {
               <div className={`${isMobileFlashActionsOpen ? "flex" : "hidden"} items-center gap-2 flex-wrap flex-shrink-0 self-end lg:self-center lg:flex`}>
                 {/* Boutons révélés uniquement au survol de la souris sur le bandeau */}
                 <div className={`items-center gap-1.5 flex-wrap transition-all duration-200 ${isMobileFlashActionsOpen ? "flex opacity-100 pointer-events-auto" : "hidden"} lg:flex lg:opacity-0 lg:pointer-events-none lg:group-hover/flash:opacity-100 lg:group-hover/flash:pointer-events-auto lg:group-focus-within/flash:opacity-100 lg:group-focus-within/flash:pointer-events-auto`}>
-                  {(activeFlash.openAccessUrl || activeFlash.url) && (
+                  {activeFlash.source === 'JORT' ? (
                     <Button
                       variant="ghost"
                       size="sm"
-                      onClick={() => window.open(activeFlash.openAccessUrl || activeFlash.url, '_blank', 'noopener,noreferrer')}
-                      className="h-8 text-xs font-bold text-rose-200 hover:text-white hover:bg-rose-500/20 rounded-xl gap-1.5"
-                      title={activeFlash.openAccessLabel || undefined}
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                      {activeFlash.openAccessUrl ? (activeFlash.source === 'JORT' ? 'Accès JORT' : 'Accès libre') : 'Consulter'}
-                    </Button>
-                  )}
-                  {activeFlash.source === 'JORT' && activeFlash.url && activeFlash.url !== activeFlash.openAccessUrl && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => window.open(activeFlash.url, '_blank', 'noopener,noreferrer')}
-                      className="h-8 text-xs font-bold text-rose-200 hover:text-white hover:bg-rose-500/20 rounded-xl gap-1.5"
-                      title="Ouvrir le texte web sur jort.tn positionné sur l'article"
+                      onClick={() => handleOpenJortArticleModal(activeFlash)}
+                      className="h-8 text-xs font-bold text-rose-100 hover:text-white hover:bg-rose-500/20 rounded-xl gap-1.5"
+                      title="Afficher le texte complet de cet article du JORT dans l'application"
                     >
                       <FileText className="h-3.5 w-3.5" />
                       Texte JORT
                     </Button>
+                  ) : (
+                    (activeFlash.openAccessUrl || activeFlash.url) && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => window.open(activeFlash.openAccessUrl || activeFlash.url, '_blank', 'noopener,noreferrer')}
+                        className="h-8 text-xs font-bold text-rose-200 hover:text-white hover:bg-rose-500/20 rounded-xl gap-1.5"
+                        title={activeFlash.openAccessLabel || undefined}
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        {activeFlash.openAccessUrl ? 'Accès libre' : 'Consulter'}
+                      </Button>
+                    )
                   )}
                   {activeFlash.countryListChange && activeFlashCountryNames.length > 0 && (
                     <Button
@@ -3271,6 +3360,10 @@ export default function DashboardPage() {
                         className="group/item relative p-4 hover:bg-slate-50/80 dark:hover:bg-slate-800/50 transition-all flex flex-col gap-2"
                         onClick={(e) => {
                           e.stopPropagation();
+                          if (item.source === 'JORT') {
+                            handleOpenJortArticleModal(item);
+                            return;
+                          }
                           const targetUrl = item.openAccessUrl || item.url;
                           if (targetUrl) window.open(targetUrl, '_blank', 'noopener,noreferrer');
                         }}
@@ -3320,18 +3413,32 @@ export default function DashboardPage() {
                                 🌐 Traduit ({item.originalLanguage?.toUpperCase() || 'EN'})
                               </Badge>
                             )}
-                            {item.openAccessUrl && (
+                            {item.source === 'JORT' ? (
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  window.open(item.openAccessUrl, '_blank', 'noopener,noreferrer');
+                                  handleOpenJortArticleModal(item);
                                 }}
-                                className="text-[8px] font-bold px-1.5 py-0 rounded border border-emerald-300 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 transition-colors"
-                                title={item.openAccessLabel || "Accéder gratuitement au texte intégral depuis une source officielle publique"}
+                                className="inline-flex items-center gap-1 text-[8px] font-bold px-1.5 py-0 rounded border border-rose-300 text-rose-700 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 transition-colors"
+                                title="Afficher le texte complet de cet article du JORT dans l'application"
                               >
-                                🔓 {item.source === 'JORT' ? 'Accès JORT' : 'Accès libre'}
+                                <FileText className="h-2.5 w-2.5" /> Texte JORT
                               </button>
+                            ) : (
+                              item.openAccessUrl && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    window.open(item.openAccessUrl, '_blank', 'noopener,noreferrer');
+                                  }}
+                                  className="text-[8px] font-bold px-1.5 py-0 rounded border border-emerald-300 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 transition-colors"
+                                  title={item.openAccessLabel || "Accéder gratuitement au texte intégral depuis une source officielle publique"}
+                                >
+                                  🔓 Accès libre
+                                </button>
+                              )
                             )}
                             <span className="text-[9px] font-bold text-slate-400">
                               {format(parseISO(item.date), 'dd MMM', { locale: fr })}
@@ -3624,17 +3731,29 @@ export default function DashboardPage() {
                           </div>
 
                           <div className="flex items-center gap-2 flex-wrap">
-                            {item.openAccessUrl && (
-                              <a
-                                href={item.openAccessUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 transition-colors shadow-2xs"
-                                title="Accéder gratuitement au texte intégral depuis une source officielle publique (si Juridoc demande un abonnement)"
+                            {item.source === 'JORT' ? (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenJortArticleModal(item)}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 transition-colors shadow-2xs"
+                                title="Afficher le texte complet de cet article du JORT dans l'application"
                               >
-                                🔓 {item.openAccessLabel || 'Source libre'}
-                                <ExternalLink className="h-2.5 w-2.5" />
-                              </a>
+                                <FileText className="h-3 w-3" />
+                                Texte JORT
+                              </button>
+                            ) : (
+                              item.openAccessUrl && (
+                                <a
+                                  href={item.openAccessUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 transition-colors shadow-2xs"
+                                  title="Accéder gratuitement au texte intégral depuis une source officielle publique (si Juridoc demande un abonnement)"
+                                >
+                                  🔓 {item.openAccessLabel || 'Source libre'}
+                                  <ExternalLink className="h-2.5 w-2.5" />
+                                </a>
+                              )
                             )}
                             <Button
                               variant="ghost"
@@ -3668,7 +3787,7 @@ export default function DashboardPage() {
                               <BrainCircuit className="h-3 w-3 text-indigo-600" />
                               Analyser (IA)
                             </Button>
-                            {item.url && (
+                            {item.source !== 'JORT' && item.url && (
                               <a
                                 href={item.url}
                                 target="_blank"
@@ -3681,21 +3800,38 @@ export default function DashboardPage() {
                           </div>
                         </div>
 
-                        <a
-                          href={item.openAccessUrl || item.url || '#'}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-sm font-bold text-slate-800 dark:text-slate-100 hover:text-primary transition-colors"
-                          title={
-                            isInsurance
-                              ? (item.isTranslated && !showOriginalTitle && item.originalTitle
-                                ? `Texte Assurance - Titre original (${item.originalLanguage?.toUpperCase() || 'VO'}): ${item.originalTitle}`
-                                : "Texte réglementaire - Secteur Assurances")
-                              : undefined
-                          }
-                        >
-                          {showOriginalTitle && item.originalTitle ? item.originalTitle : item.title}
-                        </a>
+                        {item.source === 'JORT' ? (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenJortArticleModal(item)}
+                            className="text-left text-sm font-bold text-slate-800 dark:text-slate-100 hover:text-primary transition-colors"
+                            title={
+                              isInsurance
+                                ? (item.isTranslated && !showOriginalTitle && item.originalTitle
+                                  ? `Texte Assurance - Titre original (${item.originalLanguage?.toUpperCase() || 'VO'}): ${item.originalTitle}`
+                                  : "Afficher cet article JORT dans l'application")
+                                : "Afficher cet article JORT dans l'application"
+                            }
+                          >
+                            {showOriginalTitle && item.originalTitle ? item.originalTitle : item.title}
+                          </button>
+                        ) : (
+                          <a
+                            href={item.openAccessUrl || item.url || '#'}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-sm font-bold text-slate-800 dark:text-slate-100 hover:text-primary transition-colors"
+                            title={
+                              isInsurance
+                                ? (item.isTranslated && !showOriginalTitle && item.originalTitle
+                                  ? `Texte Assurance - Titre original (${item.originalLanguage?.toUpperCase() || 'VO'}): ${item.originalTitle}`
+                                  : "Texte réglementaire - Secteur Assurances")
+                                : undefined
+                            }
+                          >
+                            {showOriginalTitle && item.originalTitle ? item.originalTitle : item.title}
+                          </a>
+                        )}
 
                         {item.isTranslated && showOriginalTitle && (
                           <p className="text-[11px] text-slate-500 italic">
@@ -4346,6 +4482,274 @@ export default function DashboardPage() {
         onOpenChange={setFlashActionModalOpen}
         prefill={flashActionPrefill}
       />
+
+      {/* Modale de lecture intégrale d'un article JORT */}
+      <Dialog
+        open={isJortModalOpen}
+        onOpenChange={(open) => {
+          setIsJortModalOpen(open);
+          if (!open) {
+            setJortCopied(false);
+          }
+        }}
+      >
+        <DialogContent className="max-w-3xl h-[86vh] max-h-[86vh] bg-white dark:bg-slate-900 rounded-[2rem] p-6 shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden">
+          <DialogHeader className="pb-4 border-b border-slate-100 dark:border-slate-800 space-y-3 shrink-0">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="p-2.5 bg-rose-500/10 rounded-2xl text-rose-600 dark:text-rose-400 shrink-0">
+                  <FileText className="h-5 w-5" />
+                </div>
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                      JORT {jortArticleData?.issueLabel || 'Officiel'}
+                    </span>
+                    {jortArticleData?.articleLabel && (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                        {jortArticleData.articleLabel}
+                      </span>
+                    )}
+                    {jortArticleData && (
+                      <span
+                        className={cn(
+                          "inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border",
+                          jortArticleData.coverage === 'complete'
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800"
+                            : "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800"
+                        )}
+                      >
+                        {jortArticleData.coverage === 'complete' ? 'Texte officiel complet' : 'Texte JORT extrait'}
+                      </span>
+                    )}
+                  </div>
+                  <DialogTitle className="text-base sm:text-lg font-black tracking-tight text-slate-900 dark:text-white leading-snug">
+                    {selectedJortItem?.title || `${jortArticleData?.articleLabel || 'Article JORT'} — JORT ${jortArticleData?.issueLabel || ''}`}
+                  </DialogTitle>
+                  <DialogDescription className="text-xs text-slate-500">
+                    Lecture dédiée exclusivement à cet article réglementaire du Journal Officiel de la République Tunisienne.
+                  </DialogDescription>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700">
+                <button
+                  type="button"
+                  onClick={() => setJortViewMode('bilingual')}
+                  className={cn(
+                    "px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all",
+                    jortViewMode === 'bilingual'
+                      ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm"
+                      : "text-slate-500 hover:text-slate-800 dark:text-slate-400"
+                  )}
+                >
+                  Bilingue (AR + FR)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setJortViewMode('ar')}
+                  className={cn(
+                    "px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all",
+                    jortViewMode === 'ar'
+                      ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm"
+                      : "text-slate-500 hover:text-slate-800 dark:text-slate-400"
+                  )}
+                >
+                  Texte arabe officiel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setJortViewMode('fr')}
+                  className={cn(
+                    "px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all",
+                    jortViewMode === 'fr'
+                      ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm"
+                      : "text-slate-500 hover:text-slate-800 dark:text-slate-400"
+                  )}
+                >
+                  Traduction française
+                </button>
+              </div>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleCopyJortArticle}
+                disabled={jortArticleLoading || !jortArticleData}
+                className="h-8 rounded-xl text-xs font-bold gap-1.5"
+              >
+                {jortCopied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                {jortCopied ? "Copié" : "Copier l'article"}
+              </Button>
+            </div>
+          </DialogHeader>
+
+          <div className="flex-1 min-h-0 overflow-y-auto pr-1 py-4 space-y-4">
+            {jortArticleLoading ? (
+              <div className="py-16 flex flex-col items-center justify-center gap-3 text-center">
+                <RefreshCw className="h-7 w-7 text-rose-500 animate-spin" />
+                <div className="space-y-1">
+                  <p className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                    Extraction du texte officiel de l&apos;article en cours…
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Isolation et reconstitution du texte exact depuis l&apos;édition officielle du JORT.
+                  </p>
+                </div>
+              </div>
+            ) : jortArticleData ? (
+              <>
+                {jortArticleData.error && (
+                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-300">
+                    {jortArticleData.error}
+                  </div>
+                )}
+
+                {jortViewMode !== 'ar' && jortArticleData.frenchSummary && (
+                  <div className="p-4 rounded-2xl bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200/80 dark:border-rose-900/50 space-y-1.5">
+                    <p className="text-[10px] font-black uppercase tracking-widest text-rose-700 dark:text-rose-300">
+                      Synthèse Conformité (FR)
+                    </p>
+                    <p className="text-sm font-semibold text-slate-800 dark:text-slate-100 leading-relaxed">
+                      {jortArticleData.frenchSummary}
+                    </p>
+                  </div>
+                )}
+
+                {jortViewMode !== 'fr' && (
+                  <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 space-y-4">
+                    <div className="flex items-center justify-between border-b border-slate-200/70 dark:border-slate-800 pb-2">
+                      <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
+                        النص الرسمي الكامل للمقتضى (AR)
+                      </span>
+                      <span className="text-[11px] font-bold text-slate-500">
+                        {jortArticleData.articleLabel}
+                      </span>
+                    </div>
+
+                    {jortArticleData.arabicHeading && (
+                      <h4
+                        dir="rtl"
+                        lang="ar"
+                        className="text-base font-black text-rose-900 dark:text-rose-200 leading-relaxed border-r-4 border-rose-500 pr-3"
+                      >
+                        {jortArticleData.arabicHeading}
+                      </h4>
+                    )}
+
+                    <div
+                      dir="rtl"
+                      lang="ar"
+                      className="text-[15px] text-slate-900 dark:text-slate-100 whitespace-pre-line leading-[2.05] font-medium"
+                    >
+                      {jortArticleData.arabicText}
+                    </div>
+
+                    {jortArticleData.additionalClauses && jortArticleData.additionalClauses.length > 0 && (
+                      <div className="pt-3 border-t border-dashed border-slate-300 dark:border-slate-700 space-y-3">
+                        <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">
+                          Dispositions et alinéas complémentaires de l&apos;article
+                        </p>
+                        {jortArticleData.additionalClauses.map((clause, cIdx) => (
+                          <div
+                            key={cIdx}
+                            dir="rtl"
+                            lang="ar"
+                            className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 text-[14px] text-slate-800 dark:text-slate-200 whitespace-pre-line leading-[1.95]"
+                          >
+                            {clause}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {jortArticleData.coverage === 'partial' && (
+                      <p className="text-[11px] text-slate-500 pt-2 border-t border-slate-200/60 dark:border-slate-800">
+                        Note : extraction réalisée via l&apos;index public du JORT. Pour obtenir 100 % du texte continu sans coupure de recherche sur les très longs articles, vous pouvez configurer <code className="px-1 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800">JORT_API_KEY</code>.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {jortViewMode !== 'ar' && jortArticleData.frenchTranslation && (
+                  <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 space-y-2.5">
+                    <p className="text-[10px] font-black uppercase tracking-widest text-slate-500 border-b border-slate-100 dark:border-slate-800 pb-2">
+                      Traduction française de l&apos;article
+                    </p>
+                    <div className="text-sm text-slate-700 dark:text-slate-200 whitespace-pre-line leading-relaxed">
+                      {jortArticleData.frenchTranslation}
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : null}
+          </div>
+
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedJortItem && (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      const enriched = buildEnrichedJortNewsItem(selectedJortItem);
+                      setIsJortModalOpen(false);
+                      handleAddToRegulatoryWatch(enriched);
+                    }}
+                    className="h-8 rounded-xl text-xs font-bold gap-1.5 border-emerald-200 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-800 dark:text-emerald-300"
+                  >
+                    <BookmarkPlus className="h-3.5 w-3.5" />
+                    + Registre Veille
+                  </Button>
+                  {isRegulatoryDocumentItem(selectedJortItem) && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        const enriched = buildEnrichedJortNewsItem(selectedJortItem);
+                        handleAddToDocumentManagement(enriched);
+                      }}
+                      className="h-8 rounded-xl text-xs font-bold gap-1.5 border-amber-200 text-amber-700 hover:bg-amber-50 dark:border-amber-800 dark:text-amber-300"
+                    >
+                      <FolderPlus className="h-3.5 w-3.5" />
+                      + Gestion Doc.
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      const enriched = buildEnrichedJortNewsItem(selectedJortItem);
+                      setIsJortModalOpen(false);
+                      handleAnalyzeInRegulatoryWatch(enriched);
+                    }}
+                    className="h-8 rounded-xl text-xs font-bold gap-1.5 border-indigo-200 text-indigo-700 hover:bg-indigo-50 dark:border-indigo-800 dark:text-indigo-300"
+                  >
+                    <BrainCircuit className="h-3.5 w-3.5" />
+                    Analyser (IA)
+                  </Button>
+                </>
+              )}
+            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setIsJortModalOpen(false)}
+              className="h-8 rounded-xl text-xs font-bold"
+            >
+              Fermer
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </TooltipProvider>
   );
 }

@@ -258,6 +258,34 @@ export interface NewsItem {
   sector?: 'assurance' | 'banque' | 'autre';
   openAccessUrl?: string;
   openAccessLabel?: string;
+  jortMeta?: JortArticleMeta;
+}
+
+export interface JortArticleMeta {
+  year: number;
+  issue: string;
+  page: number;
+  language: 'ar' | 'fr';
+  articleNumber?: number;
+  nextArticleNumber?: number;
+  sectionHeading?: string;
+  keyClauses?: string[];
+  fullText?: string;
+}
+
+export interface JortArticleFullTextResult {
+  articleLabel: string;
+  issueLabel: string;
+  date: string;
+  arabicHeading?: string;
+  arabicText: string;
+  additionalClauses?: string[];
+  frenchSummary: string;
+  frenchTranslation: string;
+  coverage: 'complete' | 'partial';
+  sourceMode: 'api-v1-full' | 'public-search-reconstructed' | 'cached-metadata';
+  officialUrl?: string;
+  error?: string;
 }
 
 export interface NewsSourceDiagnostic {
