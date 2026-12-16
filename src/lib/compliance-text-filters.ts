@@ -35,6 +35,8 @@ const TAKAFUL_INDICATOR_PATTERNS: RegExp[] = [
   /comite\s+de\s+supervision\s+de\s+la\s+(?:sharia|charia|chari[aâ])/i,
   /supervision\s+de\s+la\s+(?:sharia|charia|chari[aâ])/i,
   /هيئة\s+الرقابة\s+الشرعية/i,
+  /(?:الفصل|فصل)\s*50\s*ثالثا\s+من\s+مجلة\s+التامين/i,
+  /\b(?:article|art\.?)\s*50\s*ter\s+du\s+code\s+des\s+assurances/i,
 ];
 
 const TAKAFUL_SECONDARY_CONTEXT_RX =

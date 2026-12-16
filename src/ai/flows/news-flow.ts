@@ -16,6 +16,7 @@ import {
     isTakafulOnlyInsuranceText,
     isWithinJortRetentionWindow,
     JORT_RETENTION_DAYS,
+    JORT_RETENTION_MS,
     normalizeComplianceSearchText,
 } from '@/lib/compliance-text-filters';
 
@@ -163,7 +164,11 @@ function hasExplicitInsuranceSectorTerms(normalizedText: string): boolean {
 
 function isJortBudgetTableOnly(rawText: string): boolean {
     const normalized = normalizeComplianceSearchText(rawText);
-    const looksLikeTable = /\|\s*\d[\d\s]{2,}\s*\|/.test(rawText) || normalized.includes(normalizeComplianceSearchText('رقم الفصل |')) || normalized.includes(normalizeComplianceSearchText('بيان المداخيل'));
+    const looksLikeTable = /\|\s*\d[\d\s]{2,}\s*\|/.test(rawText)
+        || /\|\s*\|\s*\|/.test(rawText)
+        || /^\s*\d+\s*\|/.test(rawText.trim())
+        || normalized.includes(normalizeComplianceSearchText('رقم الفصل |'))
+        || normalized.includes(normalizeComplianceSearchText('بيان المداخيل'));
     if (!looksLikeTable) return false;
     const hasNormativeClause = /(?:الفصل\s+(?:\d+|الأول|الاول)\s*[-–]|Article\s+(?:\d+|1er|premier)\s*[-–]|أمر|مرسوم|قرار|تضاف|يلغى|تلغى|ينقح|تنقح|تتكفل|تحدث|يحدث|décret|decret|arrêté|arrete|loi\s+n°)/i.test(rawText);
     return !hasNormativeClause;
@@ -3062,16 +3067,30 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             }
         }
 
-        // Prioriser les plus récentes éditions puis les articles d'assurance pour la reconstruction complète
+        // Prioriser les plus récentes éditions puis les articles d'assurance, et plafonner par édition
+        // pour éviter qu'un seul décret long (ex: LCB-FT de 25 pages) ne sature le flux de courts fragments.
         allCandidates.sort((a, b) =>
             (b.year - a.year)
             || (b.issue - a.issue)
             || (Number(b.isSectorAssurance) - Number(a.isSectorAssurance))
+            || (Number(b.articleNum !== undefined) - Number(a.articleNum !== undefined))
+            || (b.seedSnippets.join(' ').length - a.seedSnippets.join(' ').length)
             || (a.group.page - b.group.page)
         );
 
+        const issueSelectedCounts = new Map<string, number>();
+        const selectedCandidates: PreparedIssueCandidate[] = [];
+        for (const cand of allCandidates) {
+            const issKey = `${cand.year}:${cand.issue}`;
+            const curCount = issueSelectedCounts.get(issKey) || 0;
+            if (curCount >= 4) continue;
+            issueSelectedCounts.set(issKey, curCount + 1);
+            selectedCandidates.push(cand);
+            if (selectedCandidates.length >= 10) break;
+        }
+
         const pageCandidateCounts = new Map<string, number>();
-        allCandidates.forEach(c => {
+        selectedCandidates.forEach(c => {
             const pKey = `${c.year}:${c.issue}:${c.group.page}`;
             pageCandidateCounts.set(pKey, (pageCandidateCounts.get(pKey) || 0) + 1);
         });
@@ -3079,8 +3098,8 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
         const items: NewsItem[] = [];
         let reconstructedCount = 0;
 
-        for (let idx = 0; idx < allCandidates.length; idx++) {
-            const cand = allCandidates[idx];
+        for (let idx = 0; idx < selectedCandidates.length; idx++) {
+            const cand = selectedCandidates[idx];
             const isSharedPage = (pageCandidateCounts.get(`${cand.year}:${cand.issue}:${cand.group.page}`) || 0) > 1;
             const scopedSeeds = isSharedPage
                 ? cand.seedSnippets.slice(0, 3)
@@ -3089,7 +3108,7 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             let extracted: JortExtractedArticle | null = null;
             if (cand.v1Pages) {
                 extracted = sliceJortArticleFromIssuePages(cand.v1Pages, cand.group.page, cand.articleNum);
-            } else if (reconstructedCount < 5) {
+            } else if (reconstructedCount < 8) {
                 reconstructedCount += 1;
                 if (reconstructedCount > 1) await sleepMs(120);
                 extracted = await reconstructJortArticleFromPublicSearch({
@@ -3107,7 +3126,7 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
                 ? [extracted.heading, extracted.opening, ...extracted.clauses].filter(Boolean).join('\n\n')
                 : `${cand.rawTitle}\n${cand.rawDescription}\n${scopedSeeds.join(' ')}`;
 
-            if (isTakafulOnlyInsuranceText(combinedCheck) || isJortConcoursOrSyllabusNoise(combinedCheck)) {
+            if (isTakafulOnlyInsuranceText(combinedCheck) || isJortConcoursOrSyllabusNoise(combinedCheck) || isJortBudgetTableOnly(combinedCheck)) {
                 continue;
             }
 
@@ -3187,11 +3206,11 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             });
         }
 
-        const issueSummary = retainedIssues.map(r => `n°${String(r.issue).padStart(3, '0')} (${r.issueDate})`).join(', ');
+        const activeIssueLabels = Array.from(new Set(items.map(it => `n°${it.jortMeta?.issue || '?'} (${it.date})`)));
         const latestHeader = indexIssueEntry
             ? `Dernier JORT indexé : n°${String(indexIssueEntry.issue).padStart(3, '0')} (${currentYear})`
             : '';
-        console.log(`[NEWS FLOW] JORT (${searchMode}) : ${items.length} articles pertinents sur ${retainedIssues.length} édition(s) [${issueSummary}] ${latestHeader}`.trim());
+        console.log(`[NEWS FLOW] JORT (${searchMode}) : ${items.length} articles pertinents sur ${activeIssueLabels.length} édition(s) [${activeIssueLabels.join(', ')}] ${latestHeader}`.trim());
         return items;
     } catch (error) {
         console.error('[NEWS FLOW] JORT — collecte impossible :', error);
