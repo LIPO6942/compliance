@@ -1,6 +1,6 @@
 "use server";
 
-import { fetchJortArticleFullText, summarizeNewsFlow } from "@/ai/flows/news-flow";
+import { fetchJortArticleFullText, summarizeNewsFlow, translateJortArticleToFrench } from "@/ai/flows/news-flow";
 import { type JortArticleFullTextResult, type NewsItem } from "@/types/compliance";
 
 export interface SummarizeNewsResult {
@@ -29,17 +29,38 @@ export async function getJortArticleFullTextAction(
     } catch (error) {
         console.error("Error in getJortArticleFullTextAction:", error);
         const message = error instanceof Error ? error.message : "Erreur lors de la récupération de l'article JORT.";
+        const fallbackText = item.originalDescription || item.description || "";
         return {
             articleLabel: item.title || "Article JORT",
             issueLabel: "JORT",
             date: item.date || "",
-            arabicText: item.originalDescription || item.description || "",
-            frenchSummary: item.description || "",
-            frenchTranslation: item.description || "",
+            language: /[\u0600-\u06FF]/.test(fallbackText) ? "ar" : "fr",
+            arabicText: fallbackText,
+            frenchSummary: "",
+            frenchTranslation: "",
             coverage: "partial",
             sourceMode: "cached-metadata",
             officialUrl: item.url,
             error: message,
+        };
+    }
+}
+
+export async function translateJortArticleAction(params: {
+    arabicText: string;
+    additionalClauses?: string[];
+    issueLabel?: string;
+    articleLabel?: string;
+    arabicHeading?: string;
+}): Promise<{ frenchSummary: string; frenchTranslation: string; error?: string }> {
+    try {
+        return await translateJortArticleToFrench(params);
+    } catch (error) {
+        console.error("Error in translateJortArticleAction:", error);
+        return {
+            frenchSummary: "",
+            frenchTranslation: "",
+            error: error instanceof Error ? error.message : "Erreur lors de la traduction de l'article JORT.",
         };
     }
 }

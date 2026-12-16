@@ -12,6 +12,12 @@ import { z } from 'zod';
 import type { NewsItem, NewsFeedDiagnostics, NewsSourceDiagnostic, JortArticleFullTextResult, JortArticleMeta } from '@/types/compliance';
 import Parser from 'rss-parser';
 import { LEGAL_KNOWLEDGE_BASE } from '../constants/knowledge-base';
+import {
+    isTakafulOnlyInsuranceText,
+    isWithinJortRetentionWindow,
+    JORT_RETENTION_DAYS,
+    normalizeComplianceSearchText,
+} from '@/lib/compliance-text-filters';
 
 const createRssParser = () =>
     new Parser({
@@ -136,18 +142,6 @@ function isJortText(title: string, description: string = '', source?: string): b
     );
 }
 
-function normalizeComplianceSearchText(value: string): string {
-    return value.normalize('NFKC')
-        .toLowerCase()
-        .replace(/[أإآ]/g, 'ا')
-        .replace(/ى/g, 'ي')
-        .replace(/ؤ/g, 'و')
-        .replace(/ئ/g, 'ي')
-        .replace(/ـ/g, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-}
-
 function hasExplicitInsuranceSectorTerms(normalizedText: string): boolean {
     const sectorTerms = [
         'compagnie d\'assurance', 'compagnies d\'assurance', 'entreprise d\'assurance', 'entreprises d\'assurance',
@@ -155,7 +149,7 @@ function hasExplicitInsuranceSectorTerms(normalizedText: string): boolean {
         'comite general des assurances', 'comité général des assurances', ' cga', 'cga ',
         'mae assurance', 'intermediaire d\'assurance', 'intermediaires d\'assurance',
         'intermédiaire d\'assurance', 'intermédiaires d\'assurance',
-        'reassurance', 'réassurance', 'bancassurance', 'actuaire', 'takaful',
+        'reassurance', 'réassurance', 'bancassurance', 'actuaire',
         'fonds de garantie des assures', 'fonds de garantie des assurés',
         'convention d’indemnisation', 'convention d\'indemnisation',
         'police d\'assurance', 'primes d\'assurance', 'solvabilité', 'solvabilite', 'prudentiel',
@@ -175,6 +169,15 @@ function isJortBudgetTableOnly(rawText: string): boolean {
     return !hasNormativeClause;
 }
 
+function isJortConcoursOrSyllabusNoise(rawText: string): boolean {
+    const normalized = normalizeComplianceSearchText(rawText);
+    const looksLikeExamSyllabus =
+        /(?:\|\s*-\s*gestion\s+des?\s+assurances?|gestion\s+des?\s+assurances?\s*-|programme\s+des?\s+e?preuves?|الاختبار|ادارة\s+التامين\s*-\s*ادارة|مادة\s+الاختبار|برنامج\s+المناظرة)/.test(normalized);
+    if (!looksLikeExamSyllabus) return false;
+    const hasNormativeClause = /(?:الفصل\s+(?:\d+|الأول|الاول)\s*[-–]|Article\s+(?:\d+|1er|premier)\s*[-–]|أمر|مرسوم|قانون\s+عدد|décret|loi\s+n°)/i.test(rawText);
+    return !hasNormativeClause;
+}
+
 function isFalsePositiveAssuranceContext(normalizedText: string): boolean {
     if (hasExplicitInsuranceSectorTerms(normalizedText)) {
         return false;
@@ -184,7 +187,10 @@ function isFalsePositiveAssuranceContext(normalizedText: string): boolean {
 
 function isInsuranceComplianceText(title: string, description: string = ''): boolean {
     const rawCombined = `${title} ${description}`;
-    if (isJortText(title, description) && isJortBudgetTableOnly(rawCombined)) {
+    if (isTakafulOnlyInsuranceText(rawCombined)) {
+        return false;
+    }
+    if (isJortText(title, description) && (isJortBudgetTableOnly(rawCombined) || isJortConcoursOrSyllabusNoise(rawCombined))) {
         return false;
     }
     const text = normalizeComplianceSearchText(rawCombined);
@@ -219,7 +225,7 @@ function isInsuranceComplianceText(title: string, description: string = ''): boo
         'comité général des assurances', 'cga ', ' cga', 'mae assurance', 'code des assurances',
         'intermédiaire d\'assurance', 'intermédiaires d\'assurance', 'cgagréments',
         'actuaire', 'fonds de garantie des assurés', 'externalisation', 'convention d’indemnisation',
-        'convention d\'indemnisation', 'takaful', 'solvabilité', 'prudentiel',
+        'convention d\'indemnisation', 'solvabilité', 'prudentiel',
         'lcb-ft', 'lab-ft', 'lab/ft', 'lba/ft', 'blanchiment',
         'financement du terrorisme', 'infractions terroristes', 'ctaf', 'cnlct',
         'gel des avoirs', 'gel de biens', 'gel d’avoirs', 'gel d\'avoirs',
@@ -795,6 +801,10 @@ const fetchFromJuridocAssurances = async (): Promise<NewsItem[]> => {
             seenUrls.add(card.url);
 
             const fullLower = `${card.title} ${card.description}`.toLowerCase();
+            // Exclure les textes consacrés uniquement au Takaful sans citer d'autres types d'assurance
+            if (isTakafulOnlyInsuranceText(`${card.title} ${card.description}`)) {
+                continue;
+            }
             // Exclure la simple jurisprudence routière/civile non réglementaire
             const isCourtRuling = /قرار تعقيبي|tribunal|cassation|jugement|j p \d+/i.test(`${card.title} ${card.reference}`);
             if (isCourtRuling && !/lcb-ft|blanchiment|cga|ctaf|conformit/i.test(fullLower)) {
@@ -986,18 +996,6 @@ type JortPageGroup = {
     prevPageHeadings: JortArticleHeading[];
 };
 
-type JortStructuredArticleEntry = {
-    page: number;
-    articleLabel: string;
-    codeReference?: string;
-    briefTitle: string;
-    summary: string;
-    textAnchor: string;
-    excerpt: string;
-    isSectorAssurance: boolean;
-    isCoreCompliance: boolean;
-};
-
 function toWesternDigits(value: string): string {
     return value
         .replace(/[٠-٩]/g, digit => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)))
@@ -1153,45 +1151,50 @@ async function enrichJortPagesWithArticleHeaders(
         return;
     }
 
-    // 2) En mode recherche, récupérer les ancres d'articles de l'édition courante puis sonder les articles entourant chaque page.
-    const keyword = dominantLang === 'ar' ? 'الفصل' : 'Article';
+    // 2) En mode recherche, récupérer les ancres d'articles par langue présente sans multiplier les requêtes lentes.
+    const langsPresent = Array.from(new Set(pageGroups.map(g => g.language)));
     const anchorsByPage = new Map<number, number[]>();
-    try {
+
+    await Promise.allSettled(langsPresent.map(async lang => {
+        const keyword = lang === 'ar' ? 'الفصل' : 'Article';
         const params = new URLSearchParams({
             q: keyword,
             collection: 'journal-officiel',
-            lang: dominantLang,
+            lang,
             year: String(year),
             sort: 'newest',
-            limit: '100',
+            limit: '80',
         });
-        const anchorResp = await fetchJortJson<JortSearchResponse>(
-            searchBaseUrl + '?' + params.toString(),
-            'ancres articles JORT',
-            { apiKey }
-        );
-        (anchorResp.results || []).forEach(r => {
-            const rIssue = Number(toWesternDigits(String(r.issue || '')).replace(/\D/g, ''));
-            const rPage = Number(toWesternDigits(String(r.page || '')));
-            if (rIssue !== issue || !Number.isFinite(rPage) || rPage < 1) return;
-            const cleanSnip = decodeHtmlEntities(r.snippet || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-            const headingRx = /(?:ا?لفصل|Article)\s+(\d+)\s*[-–:]/gi;
-            const headingNums: number[] = [];
-            let hm: RegExpExecArray | null;
-            while ((hm = headingRx.exec(toWesternDigits(cleanSnip))) !== null) {
-                const n = Number(hm[1]);
-                if (Number.isFinite(n) && n >= 1 && n <= 999 && !headingNums.includes(n)) headingNums.push(n);
-            }
-            const nums = headingNums.length > 0 ? headingNums : parseArticleNumbersFromText(cleanSnip);
-            if (nums.length > 0) {
-                const existing = anchorsByPage.get(rPage) || [];
-                nums.forEach(n => { if (!existing.includes(n)) existing.push(n); });
-                anchorsByPage.set(rPage, existing);
-            }
-        });
-    } catch {
-        return;
-    }
+        try {
+            const anchorResp = await fetchJortJson<JortSearchResponse>(
+                searchBaseUrl + '?' + params.toString(),
+                `ancres articles JORT (${lang})`,
+                { apiKey }
+            );
+            (anchorResp.results || []).forEach(r => {
+                const rIssue = Number(toWesternDigits(String(r.issue || '')).replace(/\D/g, ''));
+                const rPage = Number(toWesternDigits(String(r.page || '')));
+                if (rIssue !== issue || !Number.isFinite(rPage) || rPage < 1) return;
+                const cleanSnip = decodeHtmlEntities(r.snippet || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+                const headingRx = /(?:ا?لفصل|Article)\s+(\d+|premier|1er|الأول|الاول)\s*[-–:]/gi;
+                const headingNums: number[] = [];
+                let hm: RegExpExecArray | null;
+                while ((hm = headingRx.exec(toWesternDigits(cleanSnip))) !== null) {
+                    const rawTok = hm[1].toLowerCase();
+                    const n = rawTok === 'premier' || rawTok === '1er' || rawTok === 'الأول' || rawTok === 'الاول' ? 1 : Number(rawTok);
+                    if (Number.isFinite(n) && n >= 1 && n <= 999 && !headingNums.includes(n)) headingNums.push(n);
+                }
+                const nums = headingNums.length > 0 ? headingNums : parseArticleNumbersFromText(cleanSnip);
+                if (nums.length > 0) {
+                    const existing = anchorsByPage.get(rPage) || [];
+                    nums.forEach(n => { if (!existing.includes(n)) existing.push(n); });
+                    anchorsByPage.set(rPage, existing);
+                }
+            });
+        } catch {
+            // Repli transparent si la sonde d'ancres échoue
+        }
+    }));
 
     const candidateNumbers = new Set<number>();
     pageGroups.forEach(group => {
@@ -1204,27 +1207,29 @@ async function enrichJortPagesWithArticleHeaders(
         if (anchorBase.length > 0 || snippetNums.length > 0) {
             const minA = anchorBase.length > 0
                 ? Math.max(1, Math.min(...anchorBase))
-                : Math.max(1, Math.min(...snippetNums) - 2);
-            const validNext = nextAnchors.filter(n => n >= minA && n <= minA + 10);
+                : Math.max(1, Math.min(...snippetNums) - 1);
+            const validNext = nextAnchors.filter(n => n >= minA && n <= minA + 6);
             const maxA = validNext.length > 0
                 ? Math.max(...validNext)
-                : (pageAnchors.length > 0 ? Math.max(...pageAnchors) + 3 : minA + 6);
-            for (let n = minA; n <= maxA && n <= minA + 6; n++) {
+                : (pageAnchors.length > 0 ? Math.max(...pageAnchors) + 2 : minA + 3);
+            for (let n = minA; n <= maxA && n <= minA + 4; n++) {
                 candidateNumbers.add(n);
             }
         }
     });
 
-    const probeList = Array.from(candidateNumbers).slice(0, 12);
+    const probeList = Array.from(candidateNumbers).slice(0, 6);
     if (probeList.length === 0) return;
 
     const probedByPage = new Map<number, JortArticleHeading[]>();
+    const probeLang = dominantLang;
+    const probeKeyword = probeLang === 'ar' ? 'الفصل' : 'Article';
     const probeResults = await Promise.allSettled(probeList.map(async num => {
-        const phrase = `"${keyword} ${num} -"`;
+        const phrase = probeLang === 'fr' && num === 1 ? '"Article premier"' : `"${probeKeyword} ${num} -"`;
         const params = new URLSearchParams({
             q: phrase,
             collection: 'journal-officiel',
-            lang: dominantLang,
+            lang: probeLang,
             year: String(year),
             sort: 'newest',
             limit: '5',
@@ -1263,256 +1268,6 @@ async function enrichJortPagesWithArticleHeaders(
         group.headings = (probedByPage.get(group.page) || []).sort((a, b) => a.articleNum - b.articleNum);
         group.prevPageHeadings = (probedByPage.get(group.page - 1) || []).sort((a, b) => a.articleNum - b.articleNum);
     });
-
-    // Étape d'expansion sur les articles pertinents détectés : élargir le titre (avant) et le début de l'article (après)
-    const headingsToExpand: Array<{ group: JortPageGroup; heading: JortArticleHeading }> = [];
-    pageGroups.forEach(group => {
-        selectRelevantArticleHeadings(group).forEach(heading => {
-            if (heading.page === group.page) {
-                headingsToExpand.push({ group, heading });
-            }
-        });
-    });
-
-    const expTasks: Array<Promise<void>> = [];
-    headingsToExpand.slice(0, 5).forEach(({ group, heading }) => {
-        const { before, after } = splitHeadingParts(heading.snippet, heading.articleNum);
-        const qTitle = pickSearchQueryWords(before, true, 3);
-        const qOpen = pickSearchQueryWords(after, false, 3);
-
-        if (qTitle && qTitle.length >= 4) {
-            expTasks.push((async () => {
-                try {
-                    const params = new URLSearchParams({
-                        q: `"${qTitle}"`,
-                        collection: 'journal-officiel',
-                        lang: dominantLang,
-                        year: String(year),
-                        sort: 'newest',
-                        limit: '4',
-                    });
-                    const resp = await fetchJortJson<JortSearchResponse>(
-                        searchBaseUrl + '?' + params.toString(),
-                        `titre art.${heading.articleNum}`,
-                        { apiKey }
-                    );
-                    const match = (resp.results || []).find(r =>
-                        Number(toWesternDigits(String(r.issue || '')).replace(/\D/g, '')) === issue
-                        && Number(toWesternDigits(String(r.page || ''))) === group.page
-                    );
-                    if (match?.snippet) {
-                        const clean = decodeHtmlEntities(match.snippet).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-                        const { before: fullBefore } = splitHeadingParts(clean, heading.articleNum);
-                        heading.expandedTitle = cleanSnippetEdges(fullBefore || clean).replace(/^[^(\n]*\)\s*/, '').trim();
-                    }
-                } catch { }
-            })());
-        }
-
-        if (qOpen && qOpen.length >= 4) {
-            expTasks.push((async () => {
-                try {
-                    const params = new URLSearchParams({
-                        q: `"${qOpen}"`,
-                        collection: 'journal-officiel',
-                        lang: dominantLang,
-                        year: String(year),
-                        sort: 'newest',
-                        limit: '4',
-                    });
-                    const resp = await fetchJortJson<JortSearchResponse>(
-                        searchBaseUrl + '?' + params.toString(),
-                        `contenu art.${heading.articleNum}`,
-                        { apiKey }
-                    );
-                    const match = (resp.results || []).find(r =>
-                        Number(toWesternDigits(String(r.issue || '')).replace(/\D/g, '')) === issue
-                        && Number(toWesternDigits(String(r.page || ''))) === group.page
-                    );
-                    if (match?.snippet) {
-                        const clean = decodeHtmlEntities(match.snippet).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-                        const { after: fullAfter } = splitHeadingParts(clean, heading.articleNum);
-                        heading.expandedOpening = cleanSnippetEdges(fullAfter || clean);
-                    }
-                } catch { }
-            })());
-        }
-    });
-
-    if (expTasks.length > 0) {
-        await Promise.allSettled(expTasks);
-    }
-}
-
-async function callJortArticleSynthesisAi(
-    pageGroups: JortPageGroup[],
-    issueLabel: string
-): Promise<Array<{
-    page: number;
-    articleNumber: string;
-    codeReference?: string;
-    briefTitle: string;
-    summary: string;
-    textAnchor?: string;
-}> | null> {
-    if (pageGroups.length === 0) return null;
-
-    const contextPayload = pageGroups.map(g => ({
-        page: g.page,
-        language: g.language,
-        themes: g.labels,
-        domainExcerpts: g.snippets,
-        articleHeadingsOnPage: g.headings.map(h => ({
-            article: h.articleNum,
-            title: h.expandedTitle || extractLeadingHeadingTitle(h.snippet, h.articleNum),
-            opening: h.expandedOpening || splitHeadingParts(h.snippet, h.articleNum).after,
-            rawText: h.snippet,
-        })),
-        previousPageEndHeadings: g.prevPageHeadings.slice(-2).map(h => ({
-            article: h.articleNum,
-            title: h.expandedTitle || extractLeadingHeadingTitle(h.snippet, h.articleNum),
-            opening: h.expandedOpening || splitHeadingParts(h.snippet, h.articleNum).after,
-        })),
-        ...(g.fullPageText ? { fullTextExcerpt: g.fullPageText.slice(0, 2600) } : {}),
-    }));
-
-    const prompt = `Tu es un juriste expert en conformité des assurances en Tunisie.
-Voici des extraits officiels du Journal Officiel (${issueLabel}).
-RÈGLES STRICTES :
-1. Ne jamais inventer un numéro d'article ou une disposition absente des extraits fournis.
-2. Séparer CHAQUE article distinct pertinent en un objet JSON séparé (ex: Article 34 séparé de Article 35 ; Article 45 seul), concernant les assurances, la réassurance, les victimes d'accidents de la circulation, la LCB-FT ou les données personnelles.
-3. Si un même article commence à la fin d'une page (ex. p. 12) et se poursuit sur la suivante (ex. p. 13), le fusionner sur SA PAGE DE DÉBUT sans doublon.
-4. Pour chaque article retenu, donne :
-   - "page": numéro de la page où l'article débute (entier parmi les pages fournies),
-   - "articleNumber": ex. "Article 34", "Article 35", "Article 45" (un seul numéro par objet, ou "Dispositions réglementaires" si aucun numéro n'apparaît),
-   - "codeReference": référence éventuelle citée dans CET article (ex. "Art. 43 Code des assurances" ou "Art. 101 Code des assurances", sinon ""),
-   - "briefTitle": titre bref en français (5 à 10 mots) fidèle à l'article, sans mentionner la page,
-   - "summary": 1 seule phrase courte en français (<= 22 mots) résumant l'essentiel (mesures, taux ou objet), sans mots tronqués,
-   - "textAnchor": court texte arabe exact débutant l'article pour ancrage web (ex. "الفصل 34" ou "الفصل 45").
-
-Extraits JORT ${issueLabel} :
-${JSON.stringify(contextPayload, null, 2)}
-
-Réponds UNIQUEMENT par un tableau JSON valide sans texte ni markdown autour.`;
-
-    const groqKey =
-        process.env.GROQ_API_KEY ||
-        process.env.GROQ_KEY ||
-        process.env.GROQ_APIKEY ||
-        process.env.GROQ_TOKEN ||
-        process.env.NEXT_PUBLIC_GROQ_API_KEY;
-    const geminiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY;
-
-    let rawText = '';
-    if (groqKey) {
-        const groqModels = Array.from(new Set([
-            process.env.GROQ_MODEL?.trim(),
-            'llama-3.3-70b-versatile',
-            'llama-3.1-8b-instant',
-        ].filter((m): m is string => Boolean(m && m.length > 0))));
-
-        for (const model of groqModels) {
-            try {
-                const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${groqKey}`,
-                    },
-                    body: JSON.stringify({
-                        model,
-                        messages: [{ role: 'user', content: prompt }],
-                        temperature: 0.1,
-                    }),
-                    signal: AbortSignal.timeout(3500),
-                });
-                if (res.ok) {
-                    const data: any = await res.json();
-                    const candidate = String(data?.choices?.[0]?.message?.content || '')
-                        .replace(/<think>[\s\S]*?<\/think>/gi, '')
-                        .trim();
-                    if (candidate) {
-                        rawText = candidate;
-                        break;
-                    }
-                } else if (res.status === 401 || res.status === 403 || res.status === 429) {
-                    console.warn('[NEWS FLOW] JORT Groq HTTP ' + res.status);
-                    break;
-                }
-            } catch {
-                break;
-            }
-        }
-    }
-
-    if (!rawText && geminiKey) {
-        try {
-            const res = await fetch(
-                `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(geminiKey.trim())}`,
-                {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        contents: [{ parts: [{ text: prompt }] }],
-                        generationConfig: { temperature: 0.1, responseMimeType: 'application/json' },
-                    }),
-                    signal: AbortSignal.timeout(3500),
-                }
-            );
-            if (res.ok) {
-                const data: any = await res.json();
-                rawText = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
-            } else {
-                console.warn('[NEWS FLOW] JORT Gemini HTTP ' + res.status);
-            }
-        } catch {
-            // Repli déterministe.
-        }
-    }
-
-    if (!rawText) return null;
-    try {
-        const jsonMatch = rawText.match(/\[[\s\S]*\]/);
-        const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : rawText);
-        if (!Array.isArray(parsed) || parsed.length === 0) return null;
-
-        const validPages = new Set(pageGroups.map(g => g.page));
-        const validNums = new Set<number>();
-        pageGroups.forEach(g => {
-            g.headings.forEach(h => validNums.add(h.articleNum));
-            g.prevPageHeadings.forEach(h => validNums.add(h.articleNum));
-            parseArticleNumbersFromText(g.snippets.join(' ')).forEach(n => validNums.add(n));
-        });
-
-        const cleaned = parsed
-            .filter((entry: any) =>
-                entry
-                && typeof entry.briefTitle === 'string'
-                && entry.briefTitle.trim().length >= 8
-                && validPages.has(Number(entry.page))
-            )
-            .map((entry: any) => {
-                const rawArt = String(entry.articleNumber || '').trim();
-                const mentionedNums = parseArticleNumbersFromText(rawArt);
-                const safeArticle = mentionedNums.length === 0 || mentionedNums.every(n => validNums.has(n))
-                    ? (rawArt || 'Dispositions réglementaires')
-                    : 'Dispositions réglementaires';
-                return {
-                    page: Number(entry.page),
-                    articleNumber: safeArticle,
-                    codeReference: typeof entry.codeReference === 'string' && entry.codeReference.trim() ? entry.codeReference.trim() : undefined,
-                    briefTitle: String(entry.briefTitle).replace(/\(p\.\s*\d+\)/gi, '').trim(),
-                    summary: String(entry.summary || entry.briefTitle).replace(/\bpage\s+\d+\b/gi, '').trim(),
-                    textAnchor: typeof entry.textAnchor === 'string' && entry.textAnchor.trim()
-                        ? entry.textAnchor.trim()
-                        : (typeof entry.highlightTerm === 'string' && entry.highlightTerm.trim() ? entry.highlightTerm.trim() : undefined),
-                };
-            });
-
-        return cleaned.length > 0 ? cleaned : null;
-    } catch {
-        return null;
-    }
 }
 
 function cleanSnippetEdges(raw: string): string {
@@ -1621,28 +1376,35 @@ async function executeJortSearchTier(
     baseUrl: string,
     currentYear: number,
     apiKey?: string
-): Promise<{ hits: JortValidHit[]; failedCount: number; totalCount: number }> {
-    const searchResponses = await Promise.allSettled(JORT_SEARCH_QUERIES.map(async query => {
-        const params = new URLSearchParams({
-            q: query.query,
-            collection: 'journal-officiel',
-            year: String(currentYear),
-            sort: 'newest',
-            limit: '100',
-        });
-        if (query.language === 'fr') {
-            params.set('lang', 'fr');
-        }
-        const response = await fetchJortJson<JortSearchResponse>(
-            baseUrl + '?' + params.toString(),
-            'recherche ' + query.language.toUpperCase() + ' (' + query.label + ')',
-            { apiKey }
-        );
-        return { query, results: response.results || [] };
-    }));
+): Promise<{ hits: JortValidHit[]; takafulPages: Set<string>; failedCount: number; totalCount: number }> {
+    // Exécuter en deux lots de 6 requêtes pour éviter la surcharge D1 de api.jort.tn
+    const searchResponses: PromiseSettledResult<{ query: { language: 'ar' | 'fr'; query: string; label: string }; results: JortSearchResult[] }>[] = [];
+    for (let i = 0; i < JORT_SEARCH_QUERIES.length; i += 6) {
+        const batch = JORT_SEARCH_QUERIES.slice(i, i + 6);
+        const batchResults = await Promise.allSettled(batch.map(async query => {
+            const params = new URLSearchParams({
+                q: query.query,
+                collection: 'journal-officiel',
+                year: String(currentYear),
+                sort: 'newest',
+                limit: '60',
+            });
+            if (query.language === 'fr') {
+                params.set('lang', 'fr');
+            }
+            const response = await fetchJortJson<JortSearchResponse>(
+                baseUrl + '?' + params.toString(),
+                'recherche ' + query.language.toUpperCase() + ' (' + query.label + ')',
+                { apiKey }
+            );
+            return { query, results: response.results || [] };
+        }));
+        searchResponses.push(...batchResults);
+    }
 
     const failedCount = searchResponses.filter(response => response.status === 'rejected').length;
     const hits: JortValidHit[] = [];
+    const takafulPages = new Set<string>();
 
     searchResponses.forEach(response => {
         if (response.status !== 'fulfilled') return;
@@ -1652,7 +1414,11 @@ async function executeJortSearchTier(
             const resultIssue = Number(toWesternDigits(String(result.issue || '')).replace(/\D/g, ''));
             const page = Number(toWesternDigits(String(result.page || '')));
             const language: 'ar' | 'fr' = result.language === 'fr' ? 'fr' : query.language;
-            const snippet = decodeHtmlEntities(result.snippet || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+            const snippet = decodeHtmlEntities(result.snippet || '')
+                .replace(/<[^>]*>/g, ' ')
+                .replace(/\bassurance\s+s\b/gi, 'assurances')
+                .replace(/\s+/g, ' ')
+                .trim();
             if (result.collection !== 'journal-officiel'
                 || resultYear !== currentYear
                 || !Number.isFinite(resultIssue)
@@ -1660,7 +1426,12 @@ async function executeJortSearchTier(
                 || !Number.isFinite(page)
                 || page < 1
                 || !snippet
-                || !isInsuranceComplianceText('', snippet)
+                || isJortConcoursOrSyllabusNoise(snippet)) return;
+            if (isTakafulOnlyInsuranceText(snippet)) {
+                takafulPages.add(`${resultYear}:${resultIssue}:${page}`);
+                return;
+            }
+            if (!isInsuranceComplianceText('', snippet)
                 || isIrrelevantNoise('JORT', snippet)) return;
             hits.push({
                 query,
@@ -1675,7 +1446,7 @@ async function executeJortSearchTier(
         });
     });
 
-    return { hits, failedCount, totalCount: JORT_SEARCH_QUERIES.length };
+    return { hits, takafulPages, failedCount, totalCount: JORT_SEARCH_QUERIES.length };
 }
 
 const sleepMs = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -1683,6 +1454,7 @@ const sleepMs = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 function cleanJortSearchSnippet(raw?: string): string {
     if (!raw) return '';
     return decodeHtmlEntities(raw.replace(/<\/?mark>/gi, ''))
+        .replace(/\bassurance\s+s\b/gi, 'assurances')
         .replace(/^\.{3}/, '')
         .replace(/\.{3}$/, '');
 }
@@ -1694,14 +1466,22 @@ function cleanRawJortSnippetPreserveNewlines(raw?: string): string {
         .replace(/&amp;/gi, '&')
         .replace(/&quot;/gi, '"')
         .replace(/&#0*39;|&apos;|&rsquo;|&lsquo;/gi, "'")
+        .replace(/&laquo;/gi, '«')
+        .replace(/&raquo;/gi, '»')
+        .replace(/&deg;/gi, '°')
+        .replace(/&#(\d+);/g, (_m, dec) => String.fromCharCode(Number(dec)))
         .replace(/<\/?mark>/gi, '')
         .replace(/^\.{3}/, '')
         .replace(/\.{3}$/, '');
 }
 
 function isJortArticleHeading(text: string, articleNum: number): boolean {
-    const pattern = new RegExp(`(?:^|\\n)\\s*(?:#{1,6}\\s*)?(?:الفصل|Article)\\s*${articleNum}\\s*(?:[.\\-:\\u2013]|\\s+[.\\-:\\u2013])`, 'i');
-    return pattern.test(text);
+    const clean = toWesternDigits(text);
+    const numPattern = articleNum === 1
+        ? `(?:1|1er|premier|الأول|الاول)`
+        : String(articleNum);
+    const pattern = new RegExp(`(?:^|\\n)\\s*(?:#{1,6}\\s*)?(?:الفصل|Article|Art\\.?)\\s*${numPattern}\\s*(?:[.\\-:\\u2013]|\\s+[.\\-:\\u2013])`, 'i');
+    return pattern.test(clean);
 }
 
 function normalizeJortAlignWithMap(s: string): { norm: string; idxMap: number[] } {
@@ -1717,7 +1497,7 @@ function normalizeJortAlignWithMap(s: string): { norm: string; idxMap: number[] 
         }
         if (ch === 'أ' || ch === 'إ' || ch === 'آ') ch = 'ا';
         else if (ch === 'ى') ch = 'ي';
-        else if ('-\u2013.,:;()«»"\''.includes(ch)) ch = ' ';
+        else if ('-\u2013.,:;()«»"\'/*#'.includes(ch)) ch = ' ';
 
         if (/\s/.test(ch)) {
             if (out.length > 0 && !lastSpace) {
@@ -1743,7 +1523,7 @@ function normalizeJortAlignWithMap(s: string): { norm: string; idxMap: number[] 
             continue;
         }
 
-        out.push(ch);
+        out.push(ch.toLowerCase());
         idxMap.push(i + 1);
         lastSpace = false;
         i += 1;
@@ -1752,34 +1532,35 @@ function normalizeJortAlignWithMap(s: string): { norm: string; idxMap: number[] 
 }
 
 function mergeJortForwardStrict(doc: string, snip: string): string | null {
-    const tailRaw = doc.slice(-260);
+    const tailRaw = doc.slice(-220);
     const nTail = normalizeJortAlignWithMap(tailRaw).norm.trimEnd();
     const { norm: nSnip, idxMap: mapSnip } = normalizeJortAlignWithMap(snip);
 
     // Empêcher toute collision entre deux lois d'années différentes sur une même page (ex: 2024 vs 2000)
-    const yearsTail = nTail.slice(-65).match(/\b(?:19\d\d|20\d\d)\b/g);
-    const yearsSnip = nSnip.slice(0, 48).match(/\b(?:19\d\d|20\d\d)\b/g);
+    const yearsTail = nTail.slice(-55).match(/\b(?:19\d\d|20\d\d)\b/g);
+    const yearsSnip = nSnip.slice(0, 42).match(/\b(?:19\d\d|20\d\d)\b/g);
     if (yearsTail && yearsSnip && yearsTail[yearsTail.length - 1] !== yearsSnip[0]) {
         return null;
     }
 
-    const startOffsets = [0];
-    const firstSp = nSnip.indexOf(' ');
-    if (firstSp > 0 && firstSp <= 10) {
+    const leadingSpaces = nSnip.length - nSnip.trimStart().length;
+    const startOffsets = [leadingSpaces];
+    const firstSp = nSnip.indexOf(' ', leadingSpaces);
+    if (firstSp > leadingSpaces && firstSp <= leadingSpaces + 14) {
         startOffsets.push(firstSp + 1);
     }
 
     for (const offset of startOffsets) {
         const rem = nSnip.slice(offset);
         const maxK = Math.min(nTail.length, rem.length);
-        for (let k = maxK; k >= 17; k--) {
+        for (let k = maxK; k >= 6; k--) {
             const sub = rem.slice(0, k);
             const wordCount = sub.trim().split(/\s+/).filter(Boolean).length;
-            if (nTail.endsWith(sub) && (wordCount >= 3 || sub.length >= 21)) {
-                if (offset + k < nSnip.length - 2) {
+            if (nTail.endsWith(sub) && (wordCount >= 2 || sub.length >= 10)) {
+                if (offset + k < nSnip.length - 1) {
                     const rawCut = mapSnip[offset + k - 1];
                     const add = snip.slice(rawCut);
-                    if (add.trim().length >= 3) {
+                    if (add.trim().length >= 2) {
                         const needSp = Boolean(
                             doc &&
                             !/\s$/.test(doc) &&
@@ -1797,26 +1578,26 @@ function mergeJortForwardStrict(doc: string, snip: string): string | null {
 }
 
 function mergeJortBackwardStrict(doc: string, snip: string): string | null {
-    const headRaw = doc.slice(0, 260);
+    const headRaw = doc.slice(0, 220);
     const nHead = normalizeJortAlignWithMap(headRaw).norm.trimStart();
     const { norm: nSnip, idxMap: mapSnip } = normalizeJortAlignWithMap(snip);
     const nSnipR = nSnip.trimEnd();
 
     const endOffsets = [nSnipR.length];
     const lastSp = nSnipR.lastIndexOf(' ');
-    if (lastSp > 14) endOffsets.push(lastSp);
+    if (lastSp > 6) endOffsets.push(lastSp);
 
     for (const endPos of endOffsets) {
         const snipSub = nSnip.slice(0, endPos);
         const maxK = Math.min(nHead.length, snipSub.length);
-        for (let k = maxK; k >= 15; k--) {
+        for (let k = maxK; k >= 6; k--) {
             const pref = nHead.slice(0, k);
             const wordCount = pref.trim().split(/\s+/).filter(Boolean).length;
-            if (snipSub.endsWith(pref) && (wordCount >= 2 || pref.length >= 18)) {
-                if (endPos - k > 3) {
+            if (snipSub.endsWith(pref) && (wordCount >= 2 || pref.length >= 10)) {
+                if (endPos - k > 1) {
                     const rawEnd = mapSnip[endPos - k - 1];
                     const preAdd = snip.slice(0, rawEnd);
-                    if (preAdd.trim().length >= 3) {
+                    if (preAdd.trim().length >= 2) {
                         const needSp = !/\s$/.test(preAdd) && !/^\s/.test(doc);
                         return preAdd + (needSp ? ' ' : '') + doc;
                     }
@@ -1827,32 +1608,46 @@ function mergeJortBackwardStrict(doc: string, snip: string): string | null {
     return null;
 }
 
-async function fetchPublicJortSearchJson(query: string, year: number): Promise<JortSearchResponse | null> {
+type JortSearchWithTotal = JortSearchResponse & { total?: number };
+
+async function fetchPublicJortSearchJson(
+    query: string,
+    year: number,
+    options: { lang?: 'ar' | 'fr'; limit?: number; apiKey?: string } = {}
+): Promise<JortSearchWithTotal | null> {
+    const baseUrl = options.apiKey ? JORT_AUTH_SEARCH_API_URL : JORT_PUBLIC_SEARCH_API_URL;
     const params = new URLSearchParams({
         q: query,
         collection: 'journal-officiel',
         year: String(year),
         sort: 'newest',
-        limit: '25',
+        limit: String(options.limit ?? 30),
     });
-    const url = 'https://api.jort.tn/search?' + params.toString();
-    for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-            const res = await fetch(url, {
-                headers: JORT_PUBLIC_HEADERS,
-                cache: 'no-store',
-                signal: AbortSignal.timeout(6500),
-            });
-            if (res.status === 429 && attempt === 0) {
-                await sleepMs(1100);
-                continue;
-            }
-            if (!res.ok) return null;
-            return (await res.json()) as JortSearchResponse;
-        } catch {
-            if (attempt === 0) await sleepMs(300);
-        }
+    if (options.lang) {
+        params.set('lang', options.lang);
     }
+    const url = `${baseUrl}?${params.toString()}`;
+    const headers: Record<string, string> = options.apiKey
+        ? { Authorization: `Bearer ${options.apiKey}`, Accept: 'application/json' }
+        : JORT_PUBLIC_HEADERS;
+
+        for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+                const res = await fetch(url, {
+                    headers,
+                    cache: 'no-store',
+                    signal: AbortSignal.timeout(6500),
+                });
+                if ((res.status === 429 || res.status === 500) && attempt === 0) {
+                    await sleepMs(1200);
+                    continue;
+                }
+                if (!res.ok) return null;
+                return (await res.json()) as JortSearchWithTotal;
+            } catch {
+                if (attempt === 0) await sleepMs(350);
+            }
+        }
     return null;
 }
 
@@ -1987,27 +1782,239 @@ async function fetchJortApiV1IssuePages(
     }
 }
 
+function tokenizeJortForQuery(segment: string): string[] {
+    const raw = toWesternDigits(segment).match(/%?[0-9]+%?|[\p{L}\p{N}]+(?:'[\p{L}\p{N}]+)?/gu) || [];
+    return raw.filter(w => !/^(?:AND|OR|NOT|NEAR)$/i.test(w));
+}
+
+function sanitizeFtsQuery(query: string): string {
+    return query.replace(/[*^:]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function pickUniqueJortAnchor(text: string, lang: 'ar' | 'fr'): string {
+    const tokens = tokenizeJortForQuery(text);
+    const stopWords = new Set(
+        lang === 'ar'
+            ? ['الفصل', 'القانون', 'المؤرخ', 'ديسمبر', 'نوفمبر', 'أكتوبر', 'اكتوبر', 'المتعلق', 'بقانون', 'المالية', 'لسنة', 'تنقيحه', 'واتمامه', 'بالنصوص', 'اللاحقة', 'وتعوض', 'على', 'في', 'من', 'الى', 'إلى', 'عن', 'او', 'أو', 'ما', 'هذا', 'هذه', 'التي', 'الذي']
+            : ['article', 'decret', 'décret', 'arrete', 'arrêté', 'ministre', 'code', 'des', 'les', 'une', 'aux', 'par', 'pour', 'dans', 'avec', 'sur', 'qui', 'que', 'est', 'sont', 'du', 'de', 'la', 'le', 'et', 'en']
+    );
+    const candidates = tokens.filter(t => t.length >= 4 && !/^\d+$/.test(t) && !stopWords.has(t.toLowerCase()));
+    if (candidates.length >= 2) {
+        return `"${candidates[0]} ${candidates[1]}"`;
+    }
+    if (candidates.length === 1) {
+        return `"${candidates[0]}"`;
+    }
+    return '';
+}
+
+function buildJortWalkerQueries(
+    doc: string,
+    isBack: boolean,
+    lang: 'ar' | 'fr',
+    anchorPhrase: string
+): Array<{ q: string; anchored?: string }> {
+    const seg = isBack ? doc.slice(0, 95) : doc.slice(-95);
+    const segTrim = isBack
+        ? (seg && !/^\s/.test(seg) ? seg.replace(/^\S+\s*/, '') : seg)
+        : (seg && !/[\s.,:;)\n»"!؟،؛]$/.test(seg) ? seg.replace(/\s*\S+$/, '') : seg);
+
+    const toksFull = tokenizeJortForQuery(seg);
+    const toksTrim = tokenizeJortForQuery(segTrim);
+    const out: Array<{ q: string; anchored?: string }> = [];
+    const seen = new Set<string>();
+
+    const pushCand = (phrase: string) => {
+        const clean = sanitizeFtsQuery(phrase);
+        const contentLen = clean.replace(/["%\s]/g, '').length;
+        if (contentLen < 4) return;
+        const q = `"${clean}"`;
+        if (seen.has(q)) return;
+        seen.add(q);
+        out.push({
+            q,
+            anchored: anchorPhrase && !anchorPhrase.includes(clean) ? `${anchorPhrase} ${q}` : undefined,
+        });
+    };
+
+    const commonStops = new Set(['من', 'في', 'على', 'عن', 'الى', 'إلى', 'ما', 'او', 'أو', 'ان', 'أن', 'de', 'du', 'des', 'la', 'le', 'les', 'et', 'en', 'au', 'aux']);
+    if (isBack) {
+        if (toksFull.length >= 3 && commonStops.has(toksFull[0].toLowerCase())) {
+            pushCand(`${toksFull[0]} ${toksFull[1]} ${toksFull[2]}`);
+        }
+        if (toksFull.length >= 2 && toksFull[0].length >= 3) pushCand(`${toksFull[0]} ${toksFull[1]}`);
+        if (toksTrim.length >= 3 && commonStops.has(toksTrim[0].toLowerCase())) {
+            pushCand(`${toksTrim[0]} ${toksTrim[1]} ${toksTrim[2]}`);
+        }
+        if (toksTrim.length >= 2) pushCand(`${toksTrim[0]} ${toksTrim[1]}`);
+        if (toksTrim.length >= 3) pushCand(`${toksTrim[0]} ${toksTrim[1]} ${toksTrim[2]}`);
+        if (toksTrim.length >= 3) pushCand(`${toksTrim[1]} ${toksTrim[2]}`);
+    } else {
+        if (toksTrim.length >= 3 && (commonStops.has(toksTrim[toksTrim.length - 2].toLowerCase()) || commonStops.has(toksTrim[toksTrim.length - 1].toLowerCase()))) {
+            pushCand(`${toksTrim[toksTrim.length - 3]} ${toksTrim[toksTrim.length - 2]} ${toksTrim[toksTrim.length - 1]}`);
+        }
+        if (toksFull.length >= 2 && toksFull[toksFull.length - 1].length >= 3 && !commonStops.has(toksFull[toksFull.length - 2].toLowerCase())) {
+            pushCand(`${toksFull[toksFull.length - 2]} ${toksFull[toksFull.length - 1]}`);
+        }
+        if (toksTrim.length >= 2) {
+            pushCand(`${toksTrim[toksTrim.length - 2]} ${toksTrim[toksTrim.length - 1]}`);
+        }
+        if (toksTrim.length >= 3) {
+            pushCand(`${toksTrim[toksTrim.length - 3]} ${toksTrim[toksTrim.length - 2]} ${toksTrim[toksTrim.length - 1]}`);
+            pushCand(`${toksTrim[toksTrim.length - 3]} ${toksTrim[toksTrim.length - 2]}`);
+        }
+        if (toksFull.length >= 3 && toksFull[toksFull.length - 1].length >= 3) {
+            pushCand(`${toksFull[toksFull.length - 3]} ${toksFull[toksFull.length - 2]} ${toksFull[toksFull.length - 1]}`);
+        }
+    }
+
+    return out;
+}
+
+function trimToCoherentJortBoundaries(
+    rawText: string,
+    options: { atStartComplete?: boolean; atEndComplete?: boolean; minKeepChars?: number } = {}
+): string {
+    const { atStartComplete = false, atEndComplete = false, minKeepChars = 35 } = options;
+    let text = formatCleanJortText(rawText)
+        .replace(/^\s*(?:\.{2,}|…)+\s*/u, '')
+        .replace(/\s*(?:\.{2,}|…)+\s*$/u, '')
+        .trim();
+    if (!text) return '';
+
+    if (!atStartComplete) {
+        // Si le début est coupé au milieu d'un mot avant une ligne d'article ou une phrase nette, sauter au vrai début
+        const firstBreak = text.search(/\n+(?=(?:الفصل|Article|Art\.?|1\)|\(1\)|[-•]|Vu\s))/i);
+        if (firstBreak > 0 && firstBreak <= 48 && text.length - firstBreak >= minKeepChars) {
+            const beforeBreak = text.slice(0, firstBreak).trim();
+            if (!/^(?:الفصل|Article|أمر|مرسوم|قانون|قرار|Décret|Arrêté|Loi)\b/i.test(beforeBreak)) {
+                text = text.slice(firstBreak).trim();
+            }
+        }
+        // Retirer un fragment de fin de mot en tête (ex: "on, Vu le..." ou "ية (الكوميسا..." ou "ى مؤسسات...")
+        text = text
+            .replace(/^[a-zàâäéèêëïîôöùûüç]{1,4},\s+(?=[A-ZÀÂÉÈÊ])/u, '')
+            .replace(/^(?:ية|ة|مين|لى|ى)\s+(?=[\u0621-\u064A(])/u, '')
+            .replace(/^[^\p{L}\p{N}(#]+/u, '')
+            .trim();
+    }
+
+    if (!atEndComplete) {
+        // Vérifier si le texte se termine proprement (fin de phrase ou bloc complet)
+        const endsCleanSentence = /[.!؟؛»)]\s*$/.test(text);
+        const endsWithDanglingWord =
+            /(?:\n\s*[-•*]\s*\S{0,8}|\s+(?:على|من|في|عن|إلى|الى|او|أو|ب|ل|مع|بعد|قبل|كل|هذا|هذه|de|du|des|et|ou|à|au|le|la|les|par|pour|un|une|qui|que|dont|dans|avec|sur)|:\s*|\s+[a-zA-Z]|\s+[\u0621-\u064A]{1,2})\s*$/u.test(text);
+
+        if (!endsCleanSentence || endsWithDanglingWord) {
+            // Chercher la dernière fin de phrase complète après au moins minKeepChars caractères
+            let lastGoodEnd = -1;
+            const sentenceEndRx = /[.!؟؛»)](?=\s|\n|$)/g;
+            let m: RegExpExecArray | null;
+            while ((m = sentenceEndRx.exec(text)) !== null) {
+                if (m.index >= minKeepChars) {
+                    lastGoodEnd = m.index + 1;
+                }
+            }
+            if (lastGoodEnd >= minKeepChars) {
+                text = text.slice(0, lastGoodEnd).trim();
+            } else {
+                // Sinon retirer au moins une puce incomplète ou un dernier mot/préposition tronqué
+                text = text
+                    .replace(/\n\s*[-•*]\s*\S{0,10}\s*$/u, '')
+                    .replace(/\s+(?:على|من|في|عن|إلى|الى|او|أو|ب|ل|de|du|des|et|ou|à|au|le|la|les|par|pour|un|une)\s*$/u, '')
+                    .replace(/\s+\S{1,2}\s*$/u, '')
+                    .trim();
+            }
+        }
+    }
+
+    return text.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function buildCoherentJortTitleAndExcerpt(
+    heading: string,
+    opening: string,
+    clauses: string[],
+    articleLabel: string
+): { titleExcerpt: string; description: string } {
+    const cleanOpening = trimToCoherentJortBoundaries(opening, {
+        atStartComplete: true,
+        atEndComplete: false,
+        minKeepChars: 30,
+    });
+    const cleanClauses = clauses
+        .map(c => trimToCoherentJortBoundaries(c, { atStartComplete: false, atEndComplete: false, minKeepChars: 24 }))
+        .filter(c => c.length >= 18);
+
+    const primaryBody = [cleanOpening, ...cleanClauses.slice(0, 2)].filter(Boolean).join('\n\n').trim();
+    const firstSentenceMatch = (heading || cleanOpening || primaryBody).match(/^[^\n.!؟؛]+(?:[.!؟؛])?/);
+    let titleCandidate = (heading || firstSentenceMatch?.[0] || cleanOpening || articleLabel)
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    if (titleCandidate.length > 155) {
+        const cut = titleCandidate.slice(0, 155);
+        const lastSpace = cut.lastIndexOf(' ');
+        titleCandidate = (lastSpace > 75 ? cut.slice(0, lastSpace) : cut).trim();
+    }
+
+    const descSource = heading && cleanOpening && !cleanOpening.includes(heading)
+        ? `${heading} — ${primaryBody}`
+        : (primaryBody || heading || titleCandidate);
+
+    let description = descSource.replace(/\s*\n+\s*/g, ' — ').replace(/\s+/g, ' ').trim();
+    if (description.length > 380) {
+        const sub = description.slice(0, 380);
+        const lastSent = Math.max(sub.lastIndexOf('. '), sub.lastIndexOf('؛ '), sub.lastIndexOf(' — '));
+        if (lastSent >= 120) {
+            description = sub.slice(0, lastSent + (sub[lastSent] === '.' || sub[lastSent] === '؛' ? 1 : 0)).trim();
+        } else {
+            const lastSp = sub.lastIndexOf(' ');
+            description = (lastSp > 180 ? sub.slice(0, lastSp) : sub).trim();
+        }
+    }
+
+    return {
+        titleExcerpt: titleCandidate || articleLabel,
+        description: description || titleCandidate || articleLabel,
+    };
+}
+
 async function reconstructJortArticleFromPublicSearch(params: {
     year: number;
     issue: string;
     page: number;
+    language?: 'ar' | 'fr';
     articleNum?: number;
     maxCalls?: number;
     seedSnippets?: string[];
+    apiKey?: string;
 }): Promise<JortExtractedArticle | null> {
-    const { year, issue, page, articleNum, maxCalls = 22, seedSnippets = [] } = params;
+    const {
+        year,
+        issue,
+        page,
+        language = 'ar',
+        articleNum,
+        maxCalls = 30,
+        seedSnippets = [],
+        apiKey,
+    } = params;
     const paddedIssue = String(issue).padStart(3, '0');
     let calls = 0;
     const seenQ = new Set<string>();
 
-    const queryHits = async (q: string, pages: number[]): Promise<Array<{ lang: 'ar' | 'fr'; page: number; snip: string }>> => {
+    const queryHits = async (
+        q: string,
+        pages: number[]
+    ): Promise<{ hits: Array<{ lang: 'ar' | 'fr'; page: number; snip: string }>; total: number }> => {
         const cleanQ = q.trim();
-        if (!cleanQ || seenQ.has(cleanQ) || calls >= maxCalls) return [];
+        if (!cleanQ || seenQ.has(cleanQ) || calls >= maxCalls) return { hits: [], total: 0 };
         seenQ.add(cleanQ);
         calls += 1;
-        const resp = await fetchPublicJortSearchJson(cleanQ, year);
-        if (calls > 1) await sleepMs(90);
-        if (!resp?.results) return [];
+        const resp = await fetchPublicJortSearchJson(cleanQ, year, { lang: language, limit: 35, apiKey });
+        if (calls > 1) await sleepMs(maxCalls >= 20 ? 110 : 85);
+        if (!resp?.results) return { hits: [], total: 0 };
         const out: Array<{ lang: 'ar' | 'fr'; page: number; snip: string }> = [];
         for (const r of resp.results) {
             const rIssue = String(r.issue || '').padStart(3, '0');
@@ -2017,120 +2024,147 @@ async function reconstructJortArticleFromPublicSearch(params: {
                 if (snip) out.push({ lang: r.language === 'fr' ? 'fr' : 'ar', page: rPage, snip });
             }
         }
-        out.sort((a, b) => (a.page - b.page) || (a.lang === 'fr' ? -1 : 1));
-        return out;
+        out.sort((a, b) => (a.page - b.page) || (a.lang === language ? -1 : 1));
+        return { hits: out, total: Number(resp.total || resp.results.length || 0) };
     };
 
-    if (!articleNum) {
-        const cleanSeeds = seedSnippets.filter(Boolean);
-        return cleanSeeds.length > 0
-            ? { heading: '', opening: cleanSeeds[0], clauses: cleanSeeds.slice(1), coverage: 'partial', sourceMode: 'public-search-reconstructed' }
-            : null;
-    }
+    const cleanSeeds = seedSnippets
+        .map(s => cleanRawJortSnippetPreserveNewlines(s))
+        .filter(Boolean)
+        .sort((a, b) => b.length - a.length);
 
-    const h0 = await queryHits(`"الفصل ${articleNum}"`, [page]);
     let doc: string | null = null;
-    for (const h of h0) {
-        if (isJortArticleHeading(h.snip, articleNum) || new RegExp(`الفصل\\s*${articleNum}\\b`).test(h.snip)) {
-            doc = h.snip;
-            break;
+    if (articleNum) {
+        const startQuery = language === 'fr'
+            ? (articleNum === 1 ? '"Article premier"' : `"Article ${articleNum}"`)
+            : `"الفصل ${articleNum}"`;
+        const h0 = await queryHits(startQuery, [page, Math.max(1, page - 1)]);
+        for (const h of h0.hits) {
+            if (isJortArticleHeading(h.snip, articleNum) || new RegExp(`(?:الفصل|Article|Art\\.?)\\s*${articleNum}\\b`, 'i').test(h.snip)) {
+                doc = h.snip;
+                break;
+            }
+        }
+        if (!doc && language === 'fr' && articleNum > 1) {
+            const hAlt = await queryHits(`"Art. ${articleNum}"`, [page, Math.max(1, page - 1)]);
+            if (hAlt.hits.length > 0) doc = hAlt.hits[0].snip;
         }
     }
-    if (!doc) {
-        const cleanSeeds = seedSnippets.filter(Boolean);
-        return cleanSeeds.length > 0
-            ? { heading: '', opening: cleanSeeds[0], clauses: cleanSeeds.slice(1), coverage: 'partial', sourceMode: 'public-search-reconstructed' }
-            : null;
-    }
 
-    // 1. Remonter 1-2 pas en arrière pour capturer l'intitulé complet de la section
-    for (let b = 0; b < 2; b++) {
-        const head = doc.slice(0, 100);
-        const hTrim = head && !/^\s/.test(head) ? head.replace(/^\S+/, '') : head;
-        const hw = hTrim.match(/[\u0621-\u064A\u064B-\u06520-9]+/g) || [];
-        if (hw.length >= 2) {
-            const bh = await queryHits(hw.slice(0, 2).join(' '), [page]);
-            let mergedBack = false;
-            for (const h of bh) {
+    if (!doc && cleanSeeds.length > 0) {
+        doc = cleanSeeds[0];
+    }
+    if (!doc) return null;
+
+    let anchorPhrase = pickUniqueJortAnchor(`${doc} ${cleanSeeds.join(' ')}`, language);
+
+    // 1. Remonter vers l'avant pour capturer l'intitulé complet (ou le début du texte si aucun numéro d'article)
+    let reachedStart = false;
+    const maxBackSteps = articleNum ? 3 : 6;
+    for (let b = 0; b < maxBackSteps && calls < maxCalls; b++) {
+        if (articleNum && isJortArticleHeading(doc, articleNum)) {
+            const mHeadingStart = new RegExp(`(?:^|\\n)\\s*(?:الفصل|Article|Art\\.?)\\s*${articleNum === 1 ? '(?:1|1er|premier|الأول|الاول)' : articleNum}\\b`, 'i').exec(doc);
+            if (mHeadingStart && mHeadingStart.index > 25) {
+                reachedStart = true;
+                break;
+            }
+        }
+        if (!articleNum && /^(?:#{1,6}\s*)?(?:أمر|مرسوم|قانون|قرار|Décret|Arrêté|Loi)\b/i.test(doc.trim())) {
+            reachedStart = true;
+            break;
+        }
+        const cands = buildJortWalkerQueries(doc, true, language, anchorPhrase).filter(c => !seenQ.has(c.q));
+        if (cands.length === 0) break;
+        let mergedBack = false;
+        for (const candQ of cands.slice(0, 2)) {
+            if (calls >= maxCalls) break;
+            let { hits, total } = await queryHits(candQ.q, [page, Math.max(1, page - 1)]);
+            if (hits.length === 0 && total >= 30 && candQ.anchored && calls < maxCalls) {
+                const anchoredRes = await queryHits(candQ.anchored, [page, Math.max(1, page - 1)]);
+                hits = anchoredRes.hits;
+            }
+            for (const h of hits) {
                 const cand = mergeJortBackwardStrict(doc, h.snip);
-                if (cand) {
+                if (cand && cand.trim().length > doc.trim().length + 2) {
                     doc = cand;
                     mergedBack = true;
                     break;
                 }
             }
-            if (!mergedBack) break;
-        } else {
-            break;
+            if (mergedBack) break;
         }
+        if (!mergedBack) break;
     }
 
     let heading = '';
-    const mArt = new RegExp(`(?:^|\\n)\\s*الفصل\\s*${articleNum}\\b`).exec(doc);
-    if (mArt) {
-        const pre = doc.slice(0, mArt.index).trim();
-        if (pre) {
-            const preLines = pre.split(/\n+/).map(l => l.replace(/^#+\s*/, '').trim()).filter(Boolean);
-            const cleanPre: string[] = [];
-            for (let i = preLines.length - 1; i >= 0; i--) {
-                const ln = preLines[i];
-                if (ln.endsWith('.') || /الفصل\s*\d+/.test(ln) || /^\d+-\s+/.test(ln)) break;
-                cleanPre.unshift(ln);
+    if (articleNum) {
+        const numPattern = articleNum === 1 ? '(?:1|1er|premier|الأول|الاول)' : String(articleNum);
+        const mArt = new RegExp(`(?:^|\\n)\\s*(?:#{1,6}\\s*)?(?:الفصل|Article|Art\\.?)\\s*${numPattern}\\b`, 'i').exec(doc);
+        if (mArt) {
+            const pre = doc.slice(0, mArt.index).trim();
+            if (pre) {
+                const preLines = pre.split(/\n+/).map(l => l.replace(/^#+\s*/, '').trim()).filter(Boolean);
+                const cleanPre: string[] = [];
+                for (let i = preLines.length - 1; i >= 0; i--) {
+                    const ln = preLines[i];
+                    if (ln.endsWith('.') || /(?:الفصل|Article)\s*\d+/i.test(ln) || /^\d+-\s+/.test(ln)) break;
+                    cleanPre.unshift(ln);
+                }
+                heading = cleanPre.join(' ').trim();
             }
-            heading = cleanPre.join(' ').trim();
+            doc = doc.slice(mArt.index).trimStart();
+            reachedStart = true;
         }
-        doc = doc.slice(mArt.index).trimStart();
     }
 
-    // 2. Marche avant stricte (ouverture continue)
+    anchorPhrase = pickUniqueJortAnchor(`${heading} ${doc} ${cleanSeeds.join(' ')}`, language) || anchorPhrase;
+
+    // 2. Marche avant stricte (ouverture continue sans troncature)
     let curPage = page;
     let stalled = 0;
     let reachedEnd = false;
-    const reserveForProbes = maxCalls <= 12 ? 4 : 7;
-    let stepCap = Math.min(11, Math.max(2, maxCalls - calls - reserveForProbes));
-    const nextArtPattern = new RegExp(`(?:^|\\n)\\s*(?:#{2,6}\\s*)?الفصل\\s*${articleNum + 1}\\s*(?:[.\\-:\\u2013]|\\s+[.\\-:\\u2013])`);
+    const reserveForProbes = maxCalls <= 12 ? 2 : 6;
+    let stepCap = Math.max(3, maxCalls - calls - reserveForProbes);
+    const nextArtPattern = articleNum
+        ? new RegExp(`(?:^|\\n)\\s*(?:#{1,6}\\s*)?(?:الفصل|Article|Art\\.?)\\s*${articleNum + 1}\\s*(?:[.\\-:\\u2013]|\\s+[.\\-:\\u2013])`, 'i')
+        : null;
 
-    while (stepCap > 0 && stalled < 3 && calls < maxCalls) {
-        const mNext = nextArtPattern.exec(doc);
-        if (mNext) {
-            doc = doc.slice(0, mNext.index).trimEnd();
-            reachedEnd = true;
-            break;
+    while (stepCap > 0 && stalled < 2 && calls < maxCalls) {
+        if (nextArtPattern) {
+            const mNext = nextArtPattern.exec(doc.slice(10));
+            if (mNext) {
+                doc = doc.slice(0, 10 + mNext.index).trimEnd();
+                reachedEnd = true;
+                break;
+            }
         }
         const mNextSubHd = /\n\s*#{3,6}\s+[^\n]+$/.exec(doc);
-        if (mNextSubHd && doc.length > 120) {
+        if (mNextSubHd && doc.length > 140) {
             doc = doc.slice(0, mNextSubHd.index).trimEnd();
             reachedEnd = true;
             break;
         }
-
-        const tail = doc.slice(-115);
-        const chopped = Boolean(tail && !/[\s.):،؛\n]$/.test(tail));
-        const tTrim = chopped ? tail.replace(/\S+$/, '') : tail;
-        const ws = tTrim.match(/[\u0621-\u064A\u064B-\u06520-9]+/g) || [];
-        const wf = tail.match(/[\u0621-\u064A\u064B-\u06520-9]+/g) || [];
-        const years = wf.slice(-6).filter(w => /^(?:19|20)\d\d$/.test(w));
-
-        const cands: string[] = [];
-        if (years.length > 0 && ws.length >= 2) {
-            cands.push(Array.from(new Set([years[years.length - 1], ...ws.slice(-2)])).join(' '));
+        if (articleNum && /(?:ينشر هذا (?:القرار|الأمر|المرسوم|القانون) بالرائد الرسمي|publié au Journal officiel de la République tunisienne\.)/i.test(doc)) {
+            reachedEnd = true;
+            break;
         }
-        if (ws.length >= 2) cands.push(`"${ws.slice(-2).join(' ')}"`);
-        if (wf.length >= 2) cands.push(`"${wf.slice(-2).join(' ')}"`);
-        if (ws.length >= 3) cands.push(`"${ws.slice(-3).join(' ')}"`);
-        if (wf.length >= 3) cands.push(`"${wf.slice(-3).join(' ')}"`);
-        if (ws.length >= 4) cands.push(ws.slice(-4, -1).join(' '));
 
-        const uniqueCands = Array.from(new Set(cands)).filter(c => !seenQ.has(c));
-        if (uniqueCands.length === 0) break;
+        const cands = buildJortWalkerQueries(doc, false, language, anchorPhrase).filter(c => !seenQ.has(c.q));
+        if (cands.length === 0) break;
 
         let merged = false;
-        for (const q of uniqueCands.slice(0, 2)) {
-            const hits = await queryHits(q, [curPage, curPage + 1]);
+        for (const candQ of cands.slice(0, 2)) {
+            if (calls >= maxCalls) break;
+            let { hits, total } = await queryHits(candQ.q, [curPage, curPage + 1]);
             stepCap -= 1;
+            if (hits.length === 0 && total >= 30 && candQ.anchored && calls < maxCalls) {
+                const anchoredRes = await queryHits(candQ.anchored, [curPage, curPage + 1]);
+                hits = anchoredRes.hits;
+                stepCap -= 1;
+            }
             for (const h of hits) {
                 const cand = mergeJortForwardStrict(doc, h.snip);
-                if (cand && cand.trim().length > doc.trim().length + 3) {
+                if (cand && cand.trim().length > doc.trim().length + 2) {
                     doc = cand;
                     curPage = h.page;
                     merged = true;
@@ -2143,11 +2177,12 @@ async function reconstructJortArticleFromPublicSearch(params: {
         if (!merged) stalled += 1;
     }
 
-    // 3. Collecter l'extrait voisin (الفصل N+1) pour interdire toute fuite inter-articles
+    // 3. Collecter l'extrait voisin (الفصل N+1 / Article N+1) pour interdire toute fuite inter-articles
     let nextNorm = '';
-    if (!reachedEnd && calls < maxCalls) {
-        const hn = await queryHits(`"الفصل ${articleNum + 1}"`, [page, page + 1]);
-        for (const h of hn) {
+    if (articleNum && !reachedEnd && calls < maxCalls) {
+        const nextQuery = language === 'fr' ? `"Article ${articleNum + 1}"` : `"الفصل ${articleNum + 1}"`;
+        const hn = await queryHits(nextQuery, [page, page + 1]);
+        for (const h of hn.hits) {
             if (isJortArticleHeading(h.snip, articleNum + 1)) {
                 nextNorm = normalizeJortAlignWithMap(h.snip).norm;
                 break;
@@ -2155,14 +2190,15 @@ async function reconstructJortArticleFromPublicSearch(params: {
         }
     }
 
-    // 4. Clauses structurelles ciblées sur le SUJET EXACT de cet article (sans mélanger deux articles d'une même page)
+    // 4. Clauses complémentaires pour les longs articles (uniquement phrases/alinéas complets)
     const clauses: string[] = [];
     const normOpen = normalizeJortAlignWithMap(`${heading} ${doc}`).norm;
     const seedUnique: string[] = [];
 
-    for (const s of seedSnippets) {
+    for (const s of cleanSeeds) {
         const ns = normalizeJortAlignWithMap(s).norm.trim();
-        if (!ns || isJortArticleHeading(s, articleNum + 1) || isJortArticleHeading(s, articleNum - 1)) continue;
+        if (!ns) continue;
+        if (articleNum && (isJortArticleHeading(s, articleNum + 1) || isJortArticleHeading(s, articleNum - 1))) continue;
         if (nextNorm && ns.length > 18 && nextNorm.includes(ns.slice(4, 24))) continue;
         seedUnique.push(s);
     }
@@ -2170,33 +2206,25 @@ async function reconstructJortArticleFromPublicSearch(params: {
     const topicContext = normalizeJortAlignWithMap(`${heading} ${doc} ${seedUnique.join(' ')}`).norm;
     const topicProbes: string[] = [];
 
-    if (/مؤسسات التامين|صناديق المشتركين|موارد الصندوق|الفصل 36/.test(topicContext)) {
-        topicProbes.push(
-            '"موارد الصندوق"',
-            '"مساهمة مؤسسات التأمين" "بنسبة 1%"',
-            '"ثلاثة (3) دينار" "قسط"',
-            '"ثلاثين (30) دينار" "شخص معنوي"',
-            '"الفصل 43" "انخراط فردي"',
-            '"تضاف بعد عبارة" "الفصل 39"'
-        );
-    } else if (/تامين الصادرات|السوق الافريقية|الكوميسا|الفصل 101/.test(topicContext)) {
-        topicProbes.push(
-            '"صندوق ضمان مخاطر التصدير"',
-            '"عقود تامين الصادرات"',
-            '"الشركة المتصرفة" "تامين الصادرات"',
-            '"إتفاقية خاصة" "الوزير المكلف بالمالية"'
-        );
-    } else if (/حوادث المرور|الفصل 18/.test(topicContext)) {
-        topicProbes.push('"ضحايا حوادث المرور"');
-    } else {
-        // Sonde générique verrouillée sur les mots-clés propres à cet article
-        const domainWords = (topicContext.match(/[\u0621-\u064A]{4,}/g) || []).filter(w => ![
-            'الفصل', 'القانون', 'المؤرخ', 'ديسمبر', 'المتعلق', 'بقانون', 'المالية', 'تنقيحه',
-            'واتمامه', 'بالنصوص', 'اللاحقة', 'وتعوض', 'اضاف', 'طالع', 'الفقرة', 'مجلة'
-        ].includes(w));
-        const uniqDomain = Array.from(new Set(domainWords)).slice(0, 3);
-        if (uniqDomain.length >= 2) {
-            topicProbes.push(`"${uniqDomain[0]} ${uniqDomain[1]}"`);
+    if (maxCalls >= 18) {
+        if (/مؤسسات التامين|صناديق المشتركين|موارد الصندوق|الفصل 36/.test(topicContext)) {
+            topicProbes.push(
+                '"موارد الصندوق"',
+                '"مساهمة مؤسسات التأمين"',
+                '"ثلاثة (3) دينار"',
+                '"ثلاثين (30) دينار"',
+                '"الفصل 43"',
+                '"الفصل 39"'
+            );
+        } else if (/تامين الصادرات|السوق الافريقية|الكوميسا|الفصل 101/.test(topicContext)) {
+            topicProbes.push(
+                '"صندوق ضمان مخاطر التصدير"',
+                '"الشركة المتصرفة"',
+                '"إتفاقية خاصة" "الوزير المكلف بالمالية"',
+                '"اثني عشر (12) شهرا"'
+            );
+        } else if (/حوادث المرور|الفصل 18/.test(topicContext)) {
+            topicProbes.push('"ضحايا حوادث المرور"');
         }
     }
 
@@ -2204,7 +2232,7 @@ async function reconstructJortArticleFromPublicSearch(params: {
     const addClauseIfClean = (rawSnip: string) => {
         const clean = rawSnip.replace(/^#+\s*/gm, '').trim();
         if (!clean || clean.length < 18) return;
-        if (isJortArticleHeading(clean, articleNum + 1) || isJortArticleHeading(clean, articleNum - 1)) return;
+        if (articleNum && (isJortArticleHeading(clean, articleNum + 1) || isJortArticleHeading(clean, articleNum - 1))) return;
         if (/^\d+-\s+دعم/.test(clean)) return;
         const nSn = normalizeJortAlignWithMap(clean).norm.trim();
         if (nextNorm && nSn.length > 18 && nextNorm.includes(nSn.slice(4, 24))) return;
@@ -2235,34 +2263,82 @@ async function reconstructJortArticleFromPublicSearch(params: {
         addClauseIfClean(s);
     }
 
-    for (const pq of topicProbes) {
-        if (calls >= maxCalls) break;
-        const hits = await queryHits(pq, [page, page + 1]);
-        if (hits.length > 0) {
-            // Vérifier que les extraits sur page partagée restent dans le thème ou sont liés par phrase exacte
-            addClauseIfClean(hits[0].snip);
+    if (topicProbes.length > 0 && calls < maxCalls) {
+        const remainingProbes = topicProbes.filter(pq => !seenQ.has(pq)).slice(0, Math.max(0, maxCalls - calls));
+        const probeRes = await Promise.allSettled(
+            remainingProbes.slice(0, 4).map(pq => queryHits(pq, [page, page + 1]))
+        );
+        probeRes.forEach(res => {
+            if (res.status === 'fulfilled' && res.value.hits.length > 0) {
+                addClauseIfClean(res.value.hits[0].snip);
+            }
+        });
+    }
+
+    // Étendre de 1-2 pas toute clause isolée pour qu'elle forme une phrase complète
+    for (let idx = 0; idx < clauses.length && calls < maxCalls; idx++) {
+        for (let step = 0; step < 2 && calls < maxCalls; step++) {
+            if (/[.!؟؛»)]\s*$/.test(clauses[idx].trim())) break;
+            const cands = buildJortWalkerQueries(clauses[idx], false, language, anchorPhrase).filter(c => !seenQ.has(c.q));
+            if (cands.length === 0) break;
+            const res = await queryHits(cands[0].q, [page, page + 1]);
+            let mergedClause = false;
+            for (const h of res.hits) {
+                const mc = mergeJortForwardStrict(clauses[idx], h.snip);
+                if (mc && mc.trim().length > clauses[idx].trim().length + 2) {
+                    clauses[idx] = mc;
+                    mergedClause = true;
+                    break;
+                }
+            }
+            if (!mergedClause) break;
         }
     }
 
+    const cleanHeading = trimToCoherentJortBoundaries(heading, { atStartComplete: false, atEndComplete: true, minKeepChars: 12 })
+        .replace(/^(?:ية|ة)\s+(?=\()/, '');
+    const cleanOpening = trimToCoherentJortBoundaries(doc, {
+        atStartComplete: reachedStart,
+        atEndComplete: reachedEnd,
+        minKeepChars: 35,
+    });
+    const finalNormOpening = normalizeJortAlignWithMap(`${cleanHeading} ${cleanOpening}`).norm;
+    const cleanClauses = clauses
+        .map(c => trimToCoherentJortBoundaries(c, { atStartComplete: false, atEndComplete: false, minKeepChars: 24 }))
+        .filter(c => {
+            if (c.length < 24) return false;
+            const cn = normalizeJortAlignWithMap(c).norm;
+            const sample = cn.length > 24 ? cn.slice(4, 24) : cn;
+            return !sample || !finalNormOpening.includes(sample);
+        });
+
     return {
-        heading: formatCleanArabicJortText(heading).replace(/^(?:ية|ة)\s+(?=\()/, ''),
-        opening: formatCleanArabicJortText(doc),
-        clauses: clauses.map(formatCleanArabicJortText),
+        heading: cleanHeading,
+        opening: cleanOpening || formatCleanJortText(doc),
+        clauses: cleanClauses,
         coverage: reachedEnd ? 'complete' : 'partial',
         sourceMode: 'public-search-reconstructed',
     };
 }
 
-function formatCleanArabicJortText(text: string): string {
+function formatCleanJortText(text: string): string {
     return text
         .replace(/^#{1,6}\s*/gm, '')
         .replace(/الك\s+وميسا/g, 'الكوميسا')
         .replace(/ضحا\s+يا/g, 'ضحايا')
         .replace(/الزلكا\s+ف/g, 'الزلكاف')
+        .replace(/\bassurance\s+s\b/gi, 'assurances')
+        .replace(/\bnotam\s+ment\b/gi, 'notamment')
+        .replace(/\bConstit\s+ution\b/gi, 'Constitution')
         .replace(/(^|[\n.:؛])\s*\(([1-9])\)\s+/g, '$1\n\n($2) ')
         .replace(/\s+-\s+(?=(?:مساهمة|بالنسبة|الموارد))/g, '\n- ')
+        .replace(/[ \t]{2,}/g, ' ')
         .replace(/\n{3,}/g, '\n\n')
         .trim();
+}
+
+function formatCleanArabicJortText(text: string): string {
+    return formatCleanJortText(text);
 }
 
 function cleanFrenchJortSummaryText(text: string): string {
@@ -2442,34 +2518,38 @@ export async function fetchJortArticleFullText(item: {
     const idParts = (item.id || '').match(/^jort:(\d{4}):(\d+):(ar|fr):p(\d+):/i);
     const titleIssueMatch = (item.title || '').match(/n°\s*(\d+)\s*\((\d{4})\)/i);
     const artMatch = (item.title || item.originalDescription || '').match(/\bArticle\s+(\d+)\b/i);
+    const arArtMatch = (item.originalTitle || item.title || item.originalDescription || '').match(/الفصل\s+(\d+)/);
 
     const year = item.jortMeta?.year || (idParts ? Number(idParts[1]) : titleIssueMatch ? Number(titleIssueMatch[2]) : new Date().getFullYear());
     const issue = (item.jortMeta?.issue || (idParts ? idParts[2] : titleIssueMatch ? titleIssueMatch[1] : '001')).padStart(3, '0');
     const page = item.jortMeta?.page || (idParts ? Number(idParts[4]) : 1);
-    const language: 'ar' | 'fr' = item.jortMeta?.language || (idParts?.[3] === 'fr' ? 'fr' : 'ar');
-    const articleNum = item.jortMeta?.articleNumber ?? (artMatch ? Number(artMatch[1]) : undefined);
+    const contentHint = `${item.jortMeta?.fullText || ''} ${item.jortMeta?.keyClauses?.join(' ') || ''} ${item.originalDescription || ''} ${item.description || ''} ${item.title || ''}`;
+    const hasArabicContent = /[\u0600-\u06FF]/.test(contentHint);
+    const language: 'ar' | 'fr' = item.jortMeta?.language
+        || (idParts?.[3] === 'fr' ? 'fr' : idParts?.[3] === 'ar' ? 'ar' : (hasArabicContent ? 'ar' : 'fr'));
+    const articleNum = item.jortMeta?.articleNumber ?? (artMatch ? Number(artMatch[1]) : arArtMatch ? Number(arArtMatch[1]) : undefined);
+
+    const formatArticleLabel = (lang: 'ar' | 'fr') => articleNum
+        ? (lang === 'ar' ? `الفصل ${articleNum}` : `Article ${articleNum}`)
+        : (lang === 'ar' ? 'مقتضى بالرائد الرسمي' : 'Disposition JORT');
 
     const issueLabel = `n°${Number(issue)} (${year})`;
-    const articleLabel = articleNum ? `Article ${articleNum}` : 'Disposition JORT';
+    const articleLabel = formatArticleLabel(language);
     const officialUrl = item.url || `https://jort.tn/view/journal-officiel/${language}/${year}/${issue}/`;
 
-    // 0. Si le texte complet verbatim a déjà été préchargé lors du fetch principal
+    // 0. Si le texte complet cohérent a déjà été préchargé lors du fetch principal, l'afficher directement sans attendre de traduction
     if (item.jortMeta?.fullText && item.jortMeta.fullText.trim().length > 60) {
-        const syn = await generateJortFrenchSynthesisAndTranslation({
-            articleLabel,
-            issueLabel,
-            arabicHeading: item.jortMeta.sectionHeading,
-            arabicBody: item.jortMeta.fullText,
-            includeFullTranslation: true,
-        });
+        const cleanFull = formatCleanJortText(item.jortMeta.fullText);
+        const textLang: 'ar' | 'fr' = /[\u0600-\u06FF]/.test(cleanFull) ? 'ar' : language;
         return {
-            articleLabel,
+            articleLabel: formatArticleLabel(textLang),
             issueLabel,
             date: item.date || '',
+            language: textLang,
             arabicHeading: item.jortMeta.sectionHeading,
-            arabicText: item.jortMeta.fullText,
-            frenchSummary: syn.frenchSummary || item.description || '',
-            frenchTranslation: syn.frenchTranslation,
+            arabicText: cleanFull,
+            frenchSummary: '',
+            frenchTranslation: '',
             coverage: 'complete',
             sourceMode: 'api-v1-full',
             officialUrl,
@@ -2479,27 +2559,22 @@ export async function fetchJortArticleFullText(item: {
     // 1. Priorité absolue : API officielle authentifiée si JORT_API_KEY est configurée
     const apiKey = process.env.JORT_API_KEY?.trim();
     if (apiKey) {
-        const langOrder: Array<'ar' | 'fr'> = ['fr', 'ar'];
+        const langOrder: Array<'ar' | 'fr'> = language === 'fr' ? ['fr', 'ar'] : ['ar', 'fr'];
         for (const tryLang of langOrder) {
             const pages = await fetchJortApiV1IssuePages(tryLang, year, issue, apiKey);
             if (pages) {
                 const sliced = sliceJortArticleFromIssuePages(pages, page, articleNum);
                 if (sliced?.fullVerbatim) {
-                    const syn = await generateJortFrenchSynthesisAndTranslation({
-                        articleLabel,
-                        issueLabel,
-                        arabicHeading: sliced.heading,
-                        arabicBody: sliced.fullVerbatim,
-                        includeFullTranslation: true,
-                    });
+                    const cleanVerbatim = formatCleanJortText(sliced.fullVerbatim);
                     return {
-                        articleLabel,
+                        articleLabel: formatArticleLabel(tryLang),
                         issueLabel,
                         date: item.date || '',
+                        language: tryLang,
                         arabicHeading: sliced.heading,
-                        arabicText: sliced.fullVerbatim,
-                        frenchSummary: syn.frenchSummary || item.description || '',
-                        frenchTranslation: syn.frenchTranslation,
+                        arabicText: cleanVerbatim,
+                        frenchSummary: '',
+                        frenchTranslation: '',
                         coverage: 'complete',
                         sourceMode: 'api-v1-full',
                         officialUrl,
@@ -2509,77 +2584,170 @@ export async function fetchJortArticleFullText(item: {
         }
     }
 
-    // 2. Reconstruction stricte multi-clauses via API publique api.jort.tn/search
+    // 2. Reconstruction stricte multi-clauses via API publique api.jort.tn/search (sans traduction bloquante)
+    const seedSnippets = (item.jortMeta?.keyClauses && item.jortMeta.keyClauses.length > 0)
+        ? item.jortMeta.keyClauses
+        : [item.originalDescription || item.description || ''].filter(Boolean);
+
     const extracted = await reconstructJortArticleFromPublicSearch({
         year,
         issue,
         page,
+        language,
         articleNum,
-        maxCalls: 22,
-        seedSnippets: item.jortMeta?.keyClauses || [],
+        maxCalls: 36,
+        seedSnippets,
     });
 
     if (extracted) {
-        const syn = await generateJortFrenchSynthesisAndTranslation({
-            articleLabel,
-            issueLabel,
-            arabicHeading: extracted.heading || item.jortMeta?.sectionHeading,
-            arabicBody: extracted.opening,
-            additionalClauses: extracted.clauses,
-            includeFullTranslation: true,
-        });
+        const combinedText = [extracted.heading, extracted.opening, ...extracted.clauses].filter(Boolean).join(' ');
+        const textLang: 'ar' | 'fr' = /[\u0600-\u06FF]/.test(combinedText) ? 'ar' : language;
         return {
-            articleLabel,
+            articleLabel: formatArticleLabel(textLang),
             issueLabel,
             date: item.date || '',
+            language: textLang,
             arabicHeading: extracted.heading || item.jortMeta?.sectionHeading,
             arabicText: extracted.opening,
             additionalClauses: extracted.clauses.length > 0 ? extracted.clauses : undefined,
-            frenchSummary: syn.frenchSummary || item.description || '',
-            frenchTranslation: syn.frenchTranslation,
+            frenchSummary: '',
+            frenchTranslation: '',
             coverage: extracted.coverage,
             sourceMode: extracted.sourceMode,
             officialUrl,
         };
     }
 
-    const fallbackText = (item.originalDescription || item.description || '').trim();
+    const rawFallback = (item.originalDescription || item.description || '').trim();
+    const fallbackText = trimToCoherentJortBoundaries(rawFallback, {
+        atStartComplete: false,
+        atEndComplete: false,
+        minKeepChars: 20,
+    }) || formatCleanJortText(rawFallback);
+
     return {
         articleLabel,
         issueLabel,
         date: item.date || '',
+        language,
         arabicHeading: item.jortMeta?.sectionHeading,
         arabicText: fallbackText || 'Contenu indisponible pour cet article.',
-        frenchSummary: item.description || '',
-        frenchTranslation: item.description || '',
+        frenchSummary: '',
+        frenchTranslation: '',
         coverage: 'partial',
         sourceMode: 'cached-metadata',
         officialUrl,
     };
 }
 
-function jortSummaryNeedsEnrichment(
-    titlePart: string,
-    summary: string,
-    recoveredArabic: string
-): boolean {
-    const combinedFr = `${titlePart} ${summary}`;
-    if (
-        !summary ||
-        summary.length < 35 ||
-        /[\u0600-\u06FF]/.test(combinedFr) ||
-        /\b(?:du\s+Article|Chapitre\s+\d+|Et\s+Mesa|Zalkaf|assume\s+la\s+responsabilité|1\)\s+Les\s+dispositions)\b/i.test(combinedFr) ||
-        /\s(?:de|du|des|à|au|et|pour)\s*\.{0,3}$/i.test(summary.trim())
-    ) {
-        return true;
+export async function translateJortArticleToFrench(params: {
+    arabicText: string;
+    additionalClauses?: string[];
+    issueLabel?: string;
+    articleLabel?: string;
+    arabicHeading?: string;
+}): Promise<{ frenchSummary: string; frenchTranslation: string }> {
+    const combined = [params.arabicHeading, params.arabicText, ...(params.additionalClauses || [])]
+        .filter(Boolean)
+        .join('\n\n')
+        .trim();
+    if (!combined) {
+        return { frenchSummary: '', frenchTranslation: '' };
     }
-    const arHasRatesOrAmounts = /(?:\d+\s*%|%\s*\d+|\bدينار\b|\bشهرا\b|\bدنانير\b)/.test(recoveredArabic);
-    const frMentionsNumbers = /(?:\d+\s*%|\bDT\b|\bdinars?\b|\bmois\b)/i.test(summary);
-    if (arHasRatesOrAmounts && !frMentionsNumbers) return true;
+    if (!/[\u0600-\u06FF]/.test(combined)) {
+        return {
+            frenchSummary: '',
+            frenchTranslation: combined,
+        };
+    }
 
-    const arHasLawRef = /(?:القانون\s+عدد\s+\d+|الفصل\s+\d+\s+من)/.test(recoveredArabic);
-    const frHasLawRef = /\b(?:art\.?|article|loi\s*n°?|code\s+des\s+assurances)\b/i.test(summary);
-    return arHasLawRef && !frHasLawRef;
+    const syn = await generateJortFrenchSynthesisAndTranslation({
+        articleLabel: params.articleLabel || 'Disposition JORT',
+        issueLabel: params.issueLabel || 'JORT',
+        arabicHeading: params.arabicHeading,
+        arabicBody: params.arabicText,
+        additionalClauses: params.additionalClauses,
+        includeFullTranslation: true,
+    });
+    return {
+        frenchSummary: syn.frenchSummary,
+        frenchTranslation: syn.frenchTranslation,
+    };
+}
+
+async function fetchJortIssueDatesMap(): Promise<Map<string, string>> {
+    const map = new Map<string, string>();
+    try {
+        const endpoints = [
+            'https://juridoc.tn/fr/category/928/ajax?page=1',
+            'https://juridoc.tn/fr/category/928/ajax?page=2',
+        ];
+        const settled = await Promise.allSettled(endpoints.map(fetchJuridocAjaxEndpoint));
+        for (const res of settled) {
+            if (res.status !== 'fulfilled') continue;
+            for (const card of res.value) {
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(card.date)) continue;
+                const refMatch = card.reference?.match(/\bJ\s*O\s*(\d{1,3})\s*\/\s*(20\d{2})/i);
+                const titleMatch = card.title?.match(/journal\s+officiel\s+n[°o]?\s*(\d{1,3})\b[\s\S]*?\b(20\d{2})\b/i);
+                const issue = Number(refMatch?.[1] || titleMatch?.[1]);
+                const year = Number(refMatch?.[2] || titleMatch?.[2]);
+                if (Number.isFinite(issue) && issue >= 1 && Number.isFinite(year) && year >= 2020) {
+                    const key = `${year}:${issue}`;
+                    if (!map.has(key)) map.set(key, card.date);
+                }
+            }
+        }
+    } catch {
+        // Fallback déterministe par date d'indexation si Juridoc est indisponible
+    }
+    return map;
+}
+
+function resolveJortIssueDate(
+    year: number,
+    issue: number,
+    datesByIssue: Map<string, string>,
+    fallbackNewestDate: string
+): string {
+    const exact = datesByIssue.get(`${year}:${issue}`);
+    if (exact) return exact;
+
+    const sameYearKnown: Array<{ issue: number; ts: number }> = [];
+    datesByIssue.forEach((isoDate, key) => {
+        const [kYear, kIssue] = key.split(':').map(Number);
+        if (kYear === year && Number.isFinite(kIssue)) {
+            const ts = new Date(`${isoDate}T12:00:00Z`).getTime();
+            if (!Number.isNaN(ts)) sameYearKnown.push({ issue: kIssue, ts });
+        }
+    });
+    sameYearKnown.sort((a, b) => a.issue - b.issue);
+    if (sameYearKnown.length === 0) return fallbackNewestDate;
+
+    let lower: { issue: number; ts: number } | undefined;
+    let higher: { issue: number; ts: number } | undefined;
+    for (const entry of sameYearKnown) {
+        if (entry.issue < issue) lower = entry;
+        else if (entry.issue > issue && !higher) higher = entry;
+    }
+
+    const fallbackTs = new Date(`${fallbackNewestDate}T12:00:00Z`).getTime();
+    if (lower && higher) {
+        const ratio = (issue - lower.issue) / (higher.issue - lower.issue);
+        const estTs = lower.ts + (higher.ts - lower.ts) * ratio;
+        return getTunisDate(new Date(estTs).toISOString());
+    }
+    if (lower) {
+        const avgIssueMs = 3.5 * 24 * 60 * 60 * 1000;
+        const estTs = lower.ts + (issue - lower.issue) * avgIssueMs;
+        const clampedTs = !Number.isNaN(fallbackTs) ? Math.min(estTs, fallbackTs) : estTs;
+        return getTunisDate(new Date(clampedTs).toISOString());
+    }
+    if (higher) {
+        const avgIssueMs = 3.5 * 24 * 60 * 60 * 1000;
+        const estTs = higher.ts - (higher.issue - issue) * avgIssueMs;
+        return getTunisDate(new Date(estTs).toISOString());
+    }
+    return fallbackNewestDate;
 }
 
 async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
@@ -2587,15 +2755,19 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
 
     try {
         const currentYear = new Date().getFullYear();
+        const nowMs = Date.now();
         const indexPromise = fetchJortJson<JortIndexData>(JORT_DATA_INDEX_URL, 'index public', {}).catch(() => null);
+        const jortDatesPromise = fetchJortIssueDatesMap();
 
         let searchMode: 'auth-api' | 'public-api' = 'public-api';
         let validHits: JortValidHit[] = [];
+        let takafulPages = new Set<string>();
         let allSearchesFailed = false;
 
         if (apiKey) {
             const authTier = await executeJortSearchTier(JORT_AUTH_SEARCH_API_URL, currentYear, apiKey);
             validHits = authTier.hits;
+            takafulPages = authTier.takafulPages;
             searchMode = 'auth-api';
             if (validHits.length === 0 && authTier.failedCount === authTier.totalCount) {
                 console.warn('[NEWS FLOW] JORT API authentifiée indisponible, repli sur la recherche publique JORT.');
@@ -2605,6 +2777,7 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
         // Repli automatique sur l'API publique JORT si la clé est absente ou si l'API authentifiée n'a rien renvoyé.
         if (validHits.length === 0) {
             const publicTier = await executeJortSearchTier(JORT_PUBLIC_SEARCH_API_URL, currentYear);
+            takafulPages = new Set([...takafulPages, ...publicTier.takafulPages]);
             if (publicTier.hits.length > 0) {
                 validHits = publicTier.hits;
                 searchMode = 'public-api';
@@ -2613,7 +2786,7 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             }
         }
 
-        const index = await indexPromise;
+        const [index, datesByIssue] = await Promise.all([indexPromise, jortDatesPromise]);
         const indexYears = index?.collections?.find(collection => collection.id === 'journal-officiel')?.years;
         const indexIssueEntry = Object.entries(indexYears || {})
             .map(([year, counts]) => ({
@@ -2639,26 +2812,62 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             return [];
         }
 
-        // Retenir le numéro le plus récent qui contient réellement un article Assurance / Conformité.
-        const latestSearchHit = [...validHits].sort((left, right) =>
-            right.year - left.year || right.issue - left.issue
-        )[0];
+        const fallbackNewestDate = getTunisDate(index?.generated_at);
 
-        const latestYear = latestSearchHit.year;
-        const latestIssue = latestSearchHit.issue;
-        const issueNumber = String(latestIssue).padStart(3, '0');
-        const issueLabel = 'n°' + issueNumber + ' (' + latestYear + ')';
-        const detectionDate = getTunisDate(index?.generated_at);
-        const latestPublishedLabel = indexIssueEntry && indexIssueEntry.issue > latestIssue
-            ? 'Dernier JORT vérifié : n°' + String(indexIssueEntry.issue).padStart(3, '0') + ' (' + currentYear + ') sans texte sectoriel ; dernier numéro pertinent : ' + issueLabel
-            : 'Dernier numéro JORT vérifié : ' + issueLabel;
+        // Conserver toutes les éditions JORT pertinentes non expirées (fenêtre JORT_RETENTION_DAYS = 60 j)
+        const hitsByIssue = new Map<string, { year: number; issue: number; issueDate: string; hits: JortValidHit[] }>();
+        validHits.forEach(hit => {
+            const key = `${hit.year}:${hit.issue}`;
+            let bucket = hitsByIssue.get(key);
+            if (!bucket) {
+                const issueDate = resolveJortIssueDate(hit.year, hit.issue, datesByIssue, fallbackNewestDate);
+                bucket = { year: hit.year, issue: hit.issue, issueDate, hits: [] };
+                hitsByIssue.set(key, bucket);
+            }
+            bucket.hits.push(hit);
+        });
 
-        const pageHits = new Map<string, JortPageGroup>();
+        const retainedIssues = Array.from(hitsByIssue.values())
+            .filter(bucket => isWithinJortRetentionWindow(bucket.issueDate, nowMs, JORT_RETENTION_DAYS))
+            .sort((a, b) => b.year - a.year || b.issue - a.issue)
+            .slice(0, 5);
 
-        validHits
-            .filter(hit => hit.year === latestYear && hit.issue === latestIssue)
-            .forEach(hit => {
-                const key = hit.year + ':' + hit.issue + ':' + hit.page;
+        if (retainedIssues.length === 0) {
+            return [];
+        }
+
+        const activeSearchBase = searchMode === 'auth-api' ? JORT_AUTH_SEARCH_API_URL : JORT_PUBLIC_SEARCH_API_URL;
+        const apiKeyForDashboard = process.env.JORT_API_KEY?.trim();
+
+        type PreparedIssueCandidate = {
+            year: number;
+            issue: number;
+            issueNo: string;
+            issueLabel: string;
+            issueDate: string;
+            group: JortPageGroup;
+            articleNum?: number;
+            articleLabel: string;
+            codeReference?: string;
+            textAnchor: string;
+            rawTitle: string;
+            rawDescription: string;
+            seedSnippets: string[];
+            isSectorAssurance: boolean;
+            isCoreCompliance: boolean;
+            v1Pages: Array<{ page: number; text: string }> | null;
+        };
+
+        const allCandidates: PreparedIssueCandidate[] = [];
+
+        for (const issueBucket of retainedIssues) {
+            const { year, issue, issueDate, hits } = issueBucket;
+            const issueNo = String(issue).padStart(3, '0');
+            const issueLabel = `n°${issueNo} (${year})`;
+
+            const pageHits = new Map<string, JortPageGroup>();
+            hits.forEach(hit => {
+                const key = `${hit.year}:${hit.issue}:${hit.page}`;
                 const existing = pageHits.get(key);
                 if (!existing) {
                     pageHits.set(key, {
@@ -2684,7 +2893,7 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
                     if (!existing.jortUrl && hit.jortUrl) existing.jortUrl = hit.jortUrl;
                     if (!existing.pdfUrl && hit.pdfUrl) existing.pdfUrl = hit.pdfUrl;
                 } else if (hit.language === 'ar' && existing.language !== 'ar') {
-                    // Garder le texte arabe comme référence sans dupliquer la page.
+                    // Garder la version arabe comme référence principale sans dupliquer la même page.
                     existing.language = 'ar';
                     existing.snippets = [hit.snippet];
                     existing.searchTerms = [hit.query.query];
@@ -2693,65 +2902,43 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
                 }
             });
 
-        const orderedGroups = Array.from(pageHits.values())
-            .filter(g => !isJortBudgetTableOnly(g.snippets.join(' ')))
-            .sort((a, b) => a.page - b.page);
+            const orderedGroups = Array.from(pageHits.values())
+                .filter(g => !isJortBudgetTableOnly(g.snippets.join(' ')))
+                .filter(g => {
+                    const combined = g.snippets.join(' ');
+                    if (isTakafulOnlyInsuranceText(combined)) return false;
+                    // Si un texte Takaful-only se trouve sur cette page ou sur la page suivante immédiate
+                    // et que ce hit n'est qu'un visa générique ("Vu le code des assurances..."), l'écarter.
+                    const isSamePageTakaful = takafulPages.has(`${g.year}:${g.issue}:${g.page}`);
+                    const isNextPageTakaful = takafulPages.has(`${g.year}:${g.issue}:${g.page + 1}`);
+                    if (isSamePageTakaful) return false;
+                    const isGenericVisa = /\b(?:vu|vist?|après\s+avis)\s+le\s+code\s+des\s+assurances\b|بعد\s+الاطلاع\s+على\s+مجلة\s+الت[أا]مين/i.test(combined);
+                    const hasArticleNum = parseArticleNumbersFromText(combined).length > 0;
+                    if (isNextPageTakaful && isGenericVisa && !hasArticleNum) return false;
+                    return true;
+                })
+                .sort((a, b) => a.page - b.page);
 
-        const activeSearchBase = searchMode === 'auth-api' ? JORT_AUTH_SEARCH_API_URL : JORT_PUBLIC_SEARCH_API_URL;
-        await enrichJortPagesWithArticleHeaders(
-            orderedGroups,
-            activeSearchBase,
-            latestYear,
-            latestIssue,
-            searchMode === 'auth-api' ? apiKey : undefined
-        );
+            if (orderedGroups.length === 0) continue;
 
-        // Synthèse IA (Groq / Gemini) pour identifier les numéros d'articles exacts et produire un résumé bref
-        const aiEntries = await callJortArticleSynthesisAi(orderedGroups, issueLabel);
-        const structuredEntries: JortStructuredArticleEntry[] = [];
+            await enrichJortPagesWithArticleHeaders(
+                orderedGroups,
+                activeSearchBase,
+                year,
+                issue,
+                searchMode === 'auth-api' ? apiKey : undefined
+            );
 
-        if (aiEntries && aiEntries.length > 0) {
-            const seenKeys = new Set<string>();
-            aiEntries.forEach((aiEntry, idx) => {
-                const group = orderedGroups.find(g => g.page === aiEntry.page);
-                if (!group) return;
-                const dedupKey = `${aiEntry.page}:${normalizeComplianceSearchText(aiEntry.articleNumber)}`;
-                if (seenKeys.has(dedupKey)) return;
-                seenKeys.add(dedupKey);
+            let cachedV1Pages: Array<{ page: number; text: string }> | null = null;
+            if (apiKeyForDashboard) {
+                const preferLang = orderedGroups[0].language;
+                const altLang = preferLang === 'ar' ? 'fr' : 'ar';
+                cachedV1Pages =
+                    (await fetchJortApiV1IssuePages(preferLang, year, issueNo, apiKeyForDashboard)) ||
+                    (await fetchJortApiV1IssuePages(altLang, year, issueNo, apiKeyForDashboard));
+            }
 
-                const rawCombined = [...group.headings.map(h => h.snippet), ...group.snippets].join(' … ');
-                const normCombined = normalizeComplianceSearchText(rawCombined + ' ' + aiEntry.briefTitle + ' ' + aiEntry.summary);
-                const isSectorAssurance = !isFalsePositiveAssuranceContext(normCombined) && (
-                    hasExplicitInsuranceSectorTerms(normCombined)
-                    || /assurance|reassurance|réassurance|bancassurance|cga|victimes d'accidents|تامين|التامين|ضحايا حوادث المرور/.test(normCombined)
-                );
-                const isCoreCompliance = /(blanchiment|financement du terrorisme|lcb-ft|lab-ft|ctaf|cnlct|غسل الاموال|تمويل الارهاب|لجنة التحاليل المالية)/.test(normCombined);
-                const articleLabel = aiEntry.codeReference
-                    ? `${aiEntry.articleNumber} (${aiEntry.codeReference})`
-                    : aiEntry.articleNumber;
-
-                const anchorNums = parseArticleNumbersFromText(aiEntry.articleNumber);
-                const defaultAnchor = anchorNums.length > 0
-                    ? `${group.language === 'ar' ? 'الفصل' : 'Article'} ${anchorNums[0]}`
-                    : (group.searchTerms[0] || (group.language === 'ar' ? 'التأمين' : 'assurance'));
-
-                structuredEntries.push({
-                    page: group.page,
-                    articleLabel,
-                    codeReference: aiEntry.codeReference,
-                    briefTitle: aiEntry.briefTitle,
-                    summary: aiEntry.summary,
-                    textAnchor: aiEntry.textAnchor || defaultAnchor,
-                    excerpt: group.snippets[0] || rawCombined.slice(0, 350),
-                    isSectorAssurance,
-                    isCoreCompliance,
-                });
-                void idx;
-            });
-        }
-
-        // Repli déterministe si l'IA n'a pas renvoyé de synthèse : un item séparé par article distinct, texte complet sans fragments tronqués
-        if (structuredEntries.length === 0) {
+            // Fusionner les groupes qui débordent sur la page suivante immédiate pour un même article
             const mergedGroups: JortPageGroup[] = [];
             for (const group of orderedGroups) {
                 const prev = mergedGroups[mergedGroups.length - 1];
@@ -2770,41 +2957,39 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
                 mergedGroups.push({ ...group });
             }
 
-            const deterministicCandidates: Array<{
-                group: JortPageGroup;
-                articleNum: number | null;
-                textAnchor: string;
-                codeRefs: string[];
-                rawConciseSource: string;
-                briefArabicTitle: string;
-                summaryArabic: string;
-                isSectorAssurance: boolean;
-                isCoreCompliance: boolean;
-            }> = [];
-
             for (const group of mergedGroups) {
                 const matchedHeadings = selectRelevantArticleHeadings(group);
                 const cleanDomainPhrases = group.snippets.map(cleanSnippetEdges).filter(p => p.length >= 10);
 
                 if (matchedHeadings.length === 0) {
                     const fallbackSrc = cleanDomainPhrases.slice(0, 2).join(' — ');
+                    if (!fallbackSrc || isTakafulOnlyInsuranceText(fallbackSrc)) continue;
                     const codeRefs = extractCodeInsuranceRefs(group.snippets.join(' '));
                     const normAll = normalizeComplianceSearchText(group.snippets.join(' '));
-                    deterministicCandidates.push({
+                    const baseLabel = group.language === 'ar' ? 'مقتضى بالرائد الرسمي' : 'Dispositions réglementaires';
+                    const articleLabel = codeRefs.length > 0 ? `${baseLabel} (${codeRefs[0]})` : baseLabel;
+
+                    allCandidates.push({
+                        year,
+                        issue,
+                        issueNo,
+                        issueLabel,
+                        issueDate,
                         group,
-                        articleNum: null,
+                        articleNum: undefined,
+                        articleLabel,
+                        codeReference: codeRefs[0],
                         textAnchor: group.searchTerms[0] || (group.language === 'ar' ? 'التأمين' : 'assurance'),
-                        codeRefs,
-                        rawConciseSource: fallbackSrc,
-                        briefArabicTitle: fallbackSrc,
-                        summaryArabic: fallbackSrc,
+                        rawTitle: fallbackSrc,
+                        rawDescription: fallbackSrc,
+                        seedSnippets: group.snippets,
                         isSectorAssurance: !isFalsePositiveAssuranceContext(normAll) && (hasExplicitInsuranceSectorTerms(normAll) || /assurance|reassurance|réassurance|bancassurance|cga|تامين|التامين|ضحايا حوادث المرور/.test(normAll)),
                         isCoreCompliance: /(blanchiment|financement du terrorisme|lcb-ft|lab-ft|ctaf|cnlct|غسل الاموال|تمويل الارهاب|لجنة التحاليل المالية)/.test(normAll),
+                        v1Pages: cachedV1Pages,
                     });
                     continue;
                 }
 
-                // Associer chaque extrait thématique à l'article correspondant le plus pertinent
                 const snippetsByHeading = new Map<number, string[]>();
                 matchedHeadings.forEach(h => snippetsByHeading.set(h.articleNum, []));
 
@@ -2827,234 +3012,186 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
 
                 matchedHeadings.forEach(heading => {
                     const relatedSnips = (snippetsByHeading.get(heading.articleNum) || []).filter(Boolean);
-                    const titlePart = cleanSnippetEdges(heading.expandedTitle || extractLeadingHeadingTitle(heading.snippet, heading.articleNum))
-                        .replace(/^[^\p{L}\p{N}(]+/u, '')
-                        .replace(/^\S+\s+\(/, '(') // évite une fin de mot coupée avant parenthèse comme « فريقية (الكوميسا... »
-                        .trim();
-                    const openPart = cleanSnippetEdges(heading.expandedOpening || '');
-                    // Écarter l'ouverture si elle se coupe en milieu de mot court (ex: "1) تلغى احكام الفصل 3") et privilégier les extraits complets
-                    const usableOpen = openPart.length >= 18 && !/(?:الفصل|Article)\s+\d{1,2}$/.test(openPart) && !/^(?:\d+\)\s*)?تلغى أحكام الفصل/.test(normalizeComplianceSearchText(openPart))
-                        ? openPart
-                        : '';
-                    const isOnlyParen = /^\([^)]+\)$/.test(titlePart);
-                    const cleanTitlePart = titlePart && titlePart.length >= 10 && !isOnlyParen ? titlePart : '';
-                    const summaryParts = [cleanTitlePart, usableOpen, ...relatedSnips.slice(0, 2), ...(isOnlyParen ? [titlePart] : [])].filter(Boolean);
-                    const uniqueSummaryParts: string[] = [];
-                    summaryParts.forEach(part => {
-                        const pNorm = normalizeComplianceSearchText(part);
-                        if (!uniqueSummaryParts.some(u => normalizeComplianceSearchText(u).includes(pNorm) || pNorm.includes(normalizeComplianceSearchText(u)))) {
-                            uniqueSummaryParts.push(part);
-                        }
-                    });
+                    const combinedRaw = [heading.expandedTitle, heading.expandedOpening, heading.snippet, ...relatedSnips].filter(Boolean).join(' ');
+                    if (isTakafulOnlyInsuranceText(combinedRaw)) return;
 
-                    const briefArabic = cleanTitlePart
-                        || (usableOpen && relatedSnips[0] ? `${usableOpen} ${relatedSnips[0]}` : (usableOpen || relatedSnips[0]))
-                        || extractLeadingHeadingTitle(heading.snippet, heading.articleNum);
-                    const summaryArabic = uniqueSummaryParts.slice(0, 2).join(' — ') || briefArabic;
-                    const combinedText = [heading.expandedTitle, heading.expandedOpening, heading.snippet, ...relatedSnips].filter(Boolean).join(' ');
-                    const normAll = normalizeComplianceSearchText(combinedText);
-                    const codeRefs = extractCodeInsuranceRefs(combinedText);
+                    const titlePart = trimToCoherentJortBoundaries(
+                        heading.expandedTitle || extractLeadingHeadingTitle(heading.snippet, heading.articleNum),
+                        { atStartComplete: false, atEndComplete: true, minKeepChars: 12 }
+                    );
+                    const openPart = trimToCoherentJortBoundaries(
+                        heading.expandedOpening || '',
+                        { atStartComplete: false, atEndComplete: false, minKeepChars: 18 }
+                    );
+                    const coherentSeed = buildCoherentJortTitleAndExcerpt(
+                        titlePart,
+                        openPart || relatedSnips[0] || '',
+                        relatedSnips,
+                        group.language === 'ar' ? `الفصل ${heading.articleNum}` : `Article ${heading.articleNum}`
+                    );
 
-                    deterministicCandidates.push({
+                    const normAll = normalizeComplianceSearchText(combinedRaw);
+                    const codeRefs = extractCodeInsuranceRefs(combinedRaw);
+                    const baseLabel = group.language === 'ar'
+                        ? `الفصل ${heading.articleNum}`
+                        : `Article ${heading.articleNum}`;
+                    const articleLabel = codeRefs.length > 0 ? `${baseLabel} (${codeRefs[0]})` : baseLabel;
+
+                    allCandidates.push({
+                        year,
+                        issue,
+                        issueNo,
+                        issueLabel,
+                        issueDate,
                         group,
                         articleNum: heading.articleNum,
+                        articleLabel,
+                        codeReference: codeRefs[0],
                         textAnchor: `${group.language === 'ar' ? 'الفصل' : 'Article'} ${heading.articleNum}`,
-                        codeRefs,
-                        rawConciseSource: summaryArabic,
-                        briefArabicTitle: briefArabic,
-                        summaryArabic,
+                        rawTitle: coherentSeed.titleExcerpt,
+                        rawDescription: coherentSeed.description,
+                        seedSnippets: relatedSnips.length > 0 ? [heading.snippet, ...relatedSnips] : group.snippets,
                         isSectorAssurance: !isFalsePositiveAssuranceContext(normAll) && (
                             hasExplicitInsuranceSectorTerms(normAll)
                             || /assurance|reassurance|réassurance|bancassurance|cga|تامين|التامين|ضحايا حوادث المرور/.test(normAll)
                         ),
                         isCoreCompliance: /(blanchiment|financement du terrorisme|lcb-ft|lab-ft|ctaf|cnlct|غسل الاموال|تمويل الارهاب|لجنة التحاليل المالية)/.test(normAll),
+                        v1Pages: cachedV1Pages,
                     });
                 });
             }
-
-            const translatedDeterministics = await Promise.all(deterministicCandidates.map(async (cand): Promise<JortStructuredArticleEntry> => {
-                const baseArticleLabel = cand.articleNum !== null ? `Article ${cand.articleNum}` : 'Dispositions réglementaires';
-                const articleLabel = cand.codeRefs.length > 0
-                    ? `${baseArticleLabel} (${cand.codeRefs[0]})`
-                    : baseArticleLabel;
-
-                const sanitizeFr = (text: string) => text
-                    .replace(/\bchapitres?\s+(\d+)/gi, (_m, n) => `Article ${n}`)
-                    .replace(/\s+/g, ' ')
-                    .trim();
-                const isCleanTranslation = (fr?: string) => Boolean(
-                    fr
-                    && fr.length >= 12
-                    && !/\b(?:du|de|le|la|les|des|un|une)\s+[A-Z]\b/.test(fr)
-                    && !/\s+[A-Z]$/.test(fr)
-                    && !/\b(?:Et Mesa|Zalkaf|assume la responsabilité)\b/i.test(fr)
-                );
-
-                let finalBrief = cand.briefArabicTitle;
-                let finalSummary = cand.summaryArabic;
-
-                if (/[\u0600-\u06FF]/.test(cand.briefArabicTitle)) {
-                    const trBrief = await translateTextToFrench(cand.briefArabicTitle.slice(0, 300));
-                    const frBrief = trBrief?.translated ? sanitizeFr(trBrief.translated) : '';
-                    if (isCleanTranslation(frBrief)) {
-                        finalBrief = frBrief;
-                    }
-                }
-                if (/[\u0600-\u06FF]/.test(cand.summaryArabic)) {
-                    const trSum = await translateTextToFrench(cand.summaryArabic.slice(0, 500));
-                    const frSum = trSum?.translated ? sanitizeFr(trSum.translated) : '';
-                    if (isCleanTranslation(frSum)) {
-                        finalSummary = frSum;
-                    }
-                }
-
-                const briefTitle = finalBrief.length > 95
-                    ? finalBrief.slice(0, 92).trimEnd() + '…'
-                    : finalBrief;
-                const cleanSummary = finalSummary.length > 175
-                    ? finalSummary.slice(0, 172).trimEnd() + '…'
-                    : finalSummary;
-
-                return {
-                    page: cand.group.page,
-                    articleLabel,
-                    codeReference: cand.codeRefs[0],
-                    briefTitle: briefTitle || cand.group.labels.join(', '),
-                    summary: cleanSummary || cand.summaryArabic,
-                    textAnchor: cand.textAnchor,
-                    excerpt: cand.summaryArabic,
-                    isSectorAssurance: cand.isSectorAssurance,
-                    isCoreCompliance: cand.isCoreCompliance,
-                };
-            }));
-
-            structuredEntries.push(...translatedDeterministics);
         }
 
-        const apiKeyForDashboard = process.env.JORT_API_KEY?.trim();
-        let cachedV1Pages: Array<{ page: number; text: string }> | null = null;
-        if (apiKeyForDashboard && orderedGroups.length > 0) {
-            const firstGroup = orderedGroups[0];
-            cachedV1Pages =
-                (await fetchJortApiV1IssuePages('fr', firstGroup.year, String(issueNumber), apiKeyForDashboard)) ||
-                (await fetchJortApiV1IssuePages('ar', firstGroup.year, String(issueNumber), apiKeyForDashboard));
-        }
+        // Prioriser les plus récentes éditions puis les articles d'assurance pour la reconstruction complète
+        allCandidates.sort((a, b) =>
+            (b.year - a.year)
+            || (b.issue - a.issue)
+            || (Number(b.isSectorAssurance) - Number(a.isSectorAssurance))
+            || (a.group.page - b.group.page)
+        );
 
-        const pageEntryCounts = new Map<number, number>();
-        structuredEntries.forEach(e => pageEntryCounts.set(e.page, (pageEntryCounts.get(e.page) || 0) + 1));
+        const pageCandidateCounts = new Map<string, number>();
+        allCandidates.forEach(c => {
+            const pKey = `${c.year}:${c.issue}:${c.group.page}`;
+            pageCandidateCounts.set(pKey, (pageCandidateCounts.get(pKey) || 0) + 1);
+        });
 
-        const enrichedEntries = [];
-        for (let idx = 0; idx < structuredEntries.length; idx++) {
-            const entry = structuredEntries[idx];
-            const group = orderedGroups.find(g => g.page === entry.page) || orderedGroups[0];
-            const artMatch = `${entry.textAnchor || ''} ${entry.articleLabel}`.match(/\b(?:الفصل|Article)\s*(\d+)\b/i);
-            const articleNum = artMatch ? Number(artMatch[1]) : undefined;
-            const isSharedPage = (pageEntryCounts.get(entry.page) || 0) > 1;
-            const scopedSeeds = isSharedPage ? [entry.excerpt].filter(Boolean) : group.snippets;
+        const items: NewsItem[] = [];
+        let reconstructedCount = 0;
 
-            // Enrichir séquentiellement les 4 principaux articles pour éviter les rafales 429 sur api.jort.tn
+        for (let idx = 0; idx < allCandidates.length; idx++) {
+            const cand = allCandidates[idx];
+            const isSharedPage = (pageCandidateCounts.get(`${cand.year}:${cand.issue}:${cand.group.page}`) || 0) > 1;
+            const scopedSeeds = isSharedPage
+                ? cand.seedSnippets.slice(0, 3)
+                : cand.group.snippets;
+
             let extracted: JortExtractedArticle | null = null;
-            if (cachedV1Pages) {
-                extracted = sliceJortArticleFromIssuePages(cachedV1Pages, entry.page, articleNum);
-            } else if (idx < 4) {
+            if (cand.v1Pages) {
+                extracted = sliceJortArticleFromIssuePages(cand.v1Pages, cand.group.page, cand.articleNum);
+            } else if (reconstructedCount < 5) {
+                reconstructedCount += 1;
+                if (reconstructedCount > 1) await sleepMs(120);
                 extracted = await reconstructJortArticleFromPublicSearch({
-                    year: group.year,
-                    issue: String(issueNumber),
-                    page: entry.page,
-                    articleNum,
-                    maxCalls: 9,
+                    year: cand.year,
+                    issue: cand.issueNo,
+                    page: cand.group.page,
+                    language: cand.group.language,
+                    articleNum: cand.articleNum,
+                    maxCalls: 6,
                     seedSnippets: scopedSeeds,
                 });
             }
 
-            let finalBrief = entry.briefTitle;
-            let finalSummary = entry.summary;
-            const combinedRecoveredAr = extracted
+            const combinedCheck = extracted
                 ? [extracted.heading, extracted.opening, ...extracted.clauses].filter(Boolean).join('\n\n')
-                : entry.excerpt;
+                : `${cand.rawTitle}\n${cand.rawDescription}\n${scopedSeeds.join(' ')}`;
 
-            if (extracted && jortSummaryNeedsEnrichment(finalBrief, finalSummary, combinedRecoveredAr)) {
-                const syn = await generateJortFrenchSynthesisAndTranslation({
-                    articleLabel: entry.articleLabel,
-                    issueLabel,
-                    arabicHeading: extracted.heading,
-                    arabicBody: extracted.fullVerbatim || extracted.opening,
-                    additionalClauses: extracted.clauses,
-                    includeFullTranslation: false,
-                });
-                if (syn.briefTitle) finalBrief = syn.briefTitle;
-                if (syn.frenchSummary) finalSummary = syn.frenchSummary;
+            if (isTakafulOnlyInsuranceText(combinedCheck) || isJortConcoursOrSyllabusNoise(combinedCheck)) {
+                continue;
             }
 
-            finalBrief = cleanFrenchJortSummaryText(finalBrief);
-            finalSummary = cleanFrenchJortSummaryText(finalSummary);
-            const clippedBrief = finalBrief.length > 105 ? finalBrief.slice(0, 102).trimEnd() + '…' : finalBrief;
-            const clippedSummary = finalSummary.length > 260 ? finalSummary.slice(0, 257).trimEnd() + '…' : finalSummary;
+            // Exclure un simple visa isolé de page adjacente à un arrêté Takaful (ex: "Vu le code des assurances..." sans suite non-Takaful)
+            const hasAdjTakaful = takafulPages.has(`${cand.year}:${cand.issue}:${cand.group.page + 1}`)
+                || takafulPages.has(`${cand.year}:${cand.issue}:${cand.group.page}`);
+            if (hasAdjTakaful && cand.articleNum === undefined && (!extracted || extracted.opening.length < 90)) {
+                continue;
+            }
+
+            const coherent = extracted
+                ? buildCoherentJortTitleAndExcerpt(
+                    extracted.heading || cand.rawTitle,
+                    extracted.opening,
+                    extracted.clauses,
+                    cand.articleLabel
+                )
+                : {
+                    titleExcerpt: trimToCoherentJortBoundaries(cand.rawTitle, { atStartComplete: false, atEndComplete: true, minKeepChars: 14 }) || cand.articleLabel,
+                    description: trimToCoherentJortBoundaries(cand.rawDescription, { atStartComplete: false, atEndComplete: false, minKeepChars: 24 }) || cand.rawDescription,
+                };
+
+            const nativeLang: 'ar' | 'fr' = /[\u0600-\u06FF]/.test(`${coherent.titleExcerpt} ${coherent.description}`)
+                ? 'ar'
+                : cand.group.language;
 
             const jortMeta: JortArticleMeta = {
-                year: group.year,
-                issue: String(issueNumber).padStart(3, '0'),
-                page: entry.page,
-                language: group.language,
-                articleNumber: articleNum,
-                nextArticleNumber: articleNum ? articleNum + 1 : undefined,
+                year: cand.year,
+                issue: cand.issueNo,
+                page: cand.group.page,
+                language: nativeLang,
+                articleNumber: cand.articleNum,
+                nextArticleNumber: cand.articleNum ? cand.articleNum + 1 : undefined,
                 sectionHeading: extracted?.heading || undefined,
                 keyClauses: extracted
-                    ? [extracted.opening, ...extracted.clauses].filter(Boolean).slice(0, 6)
-                    : (group.snippets.length > 0 ? group.snippets.slice(0, 4) : undefined),
-                fullText: extracted?.fullVerbatim || undefined,
+                    ? [extracted.opening, ...extracted.clauses].filter(Boolean).slice(0, 8)
+                    : (scopedSeeds.length > 0 ? scopedSeeds.slice(0, 4) : undefined),
+                // Ne stocker fullText que s'il est complet afin que l'ouverture du modal puisse poursuivre l'extraction si partiel
+                fullText: extracted?.coverage === 'complete'
+                    ? [extracted.heading, extracted.opening, ...extracted.clauses].filter(Boolean).join('\n\n')
+                    : undefined,
             };
 
-            enrichedEntries.push({
-                ...entry,
-                briefTitle: clippedBrief,
-                summary: clippedSummary,
-                excerpt: combinedRecoveredAr || entry.excerpt,
+            const { url } = buildJortDirectAndViewerUrls({
+                language: nativeLang,
+                year: cand.year,
+                issueNo: cand.issueNo,
+                page: cand.group.page,
+                pdfUrl: cand.group.pdfUrl,
+                jortUrl: cand.group.jortUrl,
+                textAnchor: cand.textAnchor,
+            });
+
+            const title = `JORT ${cand.issueLabel} — ${cand.articleLabel} : ${coherent.titleExcerpt}`;
+            const description = coherent.description;
+            const artIdToken = cand.articleNum !== undefined ? String(cand.articleNum) : `i${idx}`;
+
+            items.push({
+                id: `jort:${cand.year}:${cand.issueNo}:${nativeLang}:p${cand.group.page}:a${artIdToken}`,
+                title,
+                originalTitle: title,
+                date: cand.issueDate,
+                source: 'JORT',
+                description,
+                originalDescription: description,
+                translatedTitle: undefined,
+                isTranslated: false,
+                originalLanguage: nativeLang,
+                url,
+                isHighPriority: true,
+                country: 'TN',
+                sector: cand.isSectorAssurance ? 'assurance' : 'autre',
+                score: (cand.isSectorAssurance ? 2 : 0) + 1,
+                isFlash: cand.isSectorAssurance || cand.isCoreCompliance,
+                flashType: cand.isSectorAssurance || cand.isCoreCompliance ? 'JORT' : undefined,
                 jortMeta,
             });
         }
 
-        const items = enrichedEntries
-            .map((entry, idx): NewsItem => {
-                const group = orderedGroups.find(g => g.page === entry.page) || orderedGroups[0];
-                const { url } = buildJortDirectAndViewerUrls({
-                    language: group.language,
-                    year: group.year,
-                    issueNo: issueNumber,
-                    page: entry.page,
-                    pdfUrl: group.pdfUrl,
-                    jortUrl: group.jortUrl,
-                    textAnchor: entry.textAnchor,
-                });
-
-                const title = `JORT ${issueLabel} — ${entry.articleLabel} : ${entry.briefTitle}`;
-                const arabicOriginalSnippet = entry.excerpt;
-                const description = entry.summary;
-
-                return {
-                    id: `jort:${group.year}:${issueNumber}:${group.language}:p${entry.page}:a${idx}`,
-                    title,
-                    originalTitle: `JORT ${issueLabel} — ${entry.articleLabel} : ${arabicOriginalSnippet}`,
-                    date: detectionDate,
-                    source: 'JORT',
-                    description,
-                    originalDescription: `${entry.articleLabel} (${issueLabel}) : ${arabicOriginalSnippet}`,
-                    translatedTitle: title,
-                    isTranslated: !/[\u0600-\u06FF]/.test(entry.briefTitle) && group.language === 'ar',
-                    originalLanguage: group.language,
-                    url,
-                    isHighPriority: true,
-                    country: 'TN',
-                    sector: entry.isSectorAssurance ? 'assurance' : 'autre',
-                    score: (entry.isSectorAssurance ? 2 : 0) + 1,
-                    isFlash: entry.isSectorAssurance || entry.isCoreCompliance,
-                    flashType: entry.isSectorAssurance || entry.isCoreCompliance ? 'JORT' : undefined,
-                    jortMeta: entry.jortMeta,
-                };
-            })
-            .sort((a, b) => ((b.score || 0) - (a.score || 0)));
-
-        console.log('[NEWS FLOW] JORT (' + searchMode + ') : ' + items.length + ' articles pertinents détectés — ' + latestPublishedLabel + '.');
+        const issueSummary = retainedIssues.map(r => `n°${String(r.issue).padStart(3, '0')} (${r.issueDate})`).join(', ');
+        const latestHeader = indexIssueEntry
+            ? `Dernier JORT indexé : n°${String(indexIssueEntry.issue).padStart(3, '0')} (${currentYear})`
+            : '';
+        console.log(`[NEWS FLOW] JORT (${searchMode}) : ${items.length} articles pertinents sur ${retainedIssues.length} édition(s) [${issueSummary}] ${latestHeader}`.trim());
         return items;
     } catch (error) {
         console.error('[NEWS FLOW] JORT — collecte impossible :', error);
@@ -3115,6 +3252,9 @@ async function fetchCgaDirectDocs(): Promise<{ items: NewsItem[]; freeRefs: Offi
                 if (!rawTitle || rawTitle.length < 15 || /^(cga|règlement)$/i.test(rawTitle) || seenUrls.has(fullUrl)) {
                     continue;
                 }
+                if (isTakafulOnlyInsuranceText(rawTitle)) {
+                    continue;
+                }
                 seenUrls.add(fullUrl);
                 freeRefs.push({ title: rawTitle, url: fullUrl, portal: 'CGA' });
 
@@ -3153,7 +3293,7 @@ async function fetchCgaDirectDocs(): Promise<{ items: NewsItem[]; freeRefs: Offi
                 const summary = decodeHtmlEntities(sm[3]);
                 const fullUrl = relHref.startsWith('http') ? relHref : `https://www.cga.gov.tn/${relHref}`;
                 if (!summary || seenUrls.has(fullUrl)) continue;
-                if (isAdministrativeOrProcurementNoise(summary)) continue;
+                if (isAdministrativeOrProcurementNoise(summary) || isTakafulOnlyInsuranceText(summary)) continue;
                 const parsedDate = parseFrenchDateToIso(dateTitle);
                 if (!parsedDate || parsedDate < '2026-01-01') continue;
 
@@ -3899,13 +4039,14 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
 
     const uniqueNewsByUrl = new Map<string, NewsItem>();
     for (const item of allNews) {
-        if (item.url && !uniqueNewsByUrl.has(item.url)) {
-            uniqueNewsByUrl.set(item.url, item);
+        const key = item.source === 'JORT' ? item.id : (item.url || item.id);
+        if (key && !uniqueNewsByUrl.has(key)) {
+            uniqueNewsByUrl.set(key, item);
         }
     }
     const uniqueNews = Array.from(uniqueNewsByUrl.values());
 
-    console.log(`[NEWS FLOW] Total d'articles uniques (après déduplication par URL): ${uniqueNews.length}.`);
+    console.log(`[NEWS FLOW] Total d'articles uniques (après déduplication): ${uniqueNews.length}.`);
 
     const tunisiaKeywords = [
         'tunisie', 'tunisia', 'tunisien', 'tunisienne', 'tunis', 'jort', 'bct', 'cga', 'ctaf', 'cmf', 'inpdp', 'juridoc', 'mae',
@@ -3915,7 +4056,7 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
     ];
 
     const nowMs = Date.now();
-    const recentFlashWindowMs = 60 * 24 * 60 * 60 * 1000;
+    const recentFlashWindowMs = JORT_RETENTION_MS;
     const officialCountryListDetails: Record<string, string> = Object.create(null);
     const countryListSourceCandidates = uniqueNews
         .filter((item) => {
@@ -3986,11 +4127,16 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
     });
 
     // RÈGLE 1 : Dès qu'un texte concerne seulement les banques, NE PAS L'AFFICHER.
-    // RÈGLE 2 : Exclure tout texte JORT sans lien avec la conformité / veille réglementaire des assurances.
-    // RÈGLE 3 : Garder le flux général récent, tout en conservant les textes JORT pertinents d'archives.
+    // RÈGLE 2 : Exclure tout texte traitant uniquement d'assurance Takaful sans autre type d'assurance.
+    // RÈGLE 3 : Exclure tout texte JORT sans lien avec la conformité / veille réglementaire des assurances ou expiré (> JORT_RETENTION_DAYS).
     const displayableNews = scoredNews.filter(item => {
         if (isIrrelevantNoise(item.title, item.description || '')) return false;
         if (isPureBankingOnly(item)) return false;
+        const fullItemText = `${item.title || ''} ${item.description || ''} ${item.originalTitle || ''} ${item.originalDescription || ''} ${(item.jortMeta?.keyClauses || []).join(' ')}`;
+        if (isTakafulOnlyInsuranceText(fullItemText)) return false;
+        if (item.source === 'JORT' && !isWithinJortRetentionWindow(item.date, nowMs, JORT_RETENTION_DAYS)) {
+            return false;
+        }
         if (isJortText(item.title, item.description || '', item.source) && !isInsuranceComplianceText(item.title, item.description || '')) {
             return false;
         }
@@ -4104,6 +4250,9 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
             return recentJortB - recentJortA;
         }
         if (recentJortA && recentJortB) {
+            if (dateB !== dateA) {
+                return dateB - dateA;
+            }
             const jortAssuranceA = isInsuranceItem(a) ? 1 : 0;
             const jortAssuranceB = isInsuranceItem(b) ? 1 : 0;
             if (jortAssuranceB !== jortAssuranceA) {

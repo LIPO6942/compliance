@@ -24,6 +24,7 @@ import { useDocumentTypes } from "@/contexts/DocumentTypesContext";
 import { useIdentifiedRegulations } from "@/contexts/IdentifiedRegulationsContext";
 import { useMatrixConfig } from "@/contexts/MatrixConfigContext";
 import { parseCountryListMatrixNotes, resolveCountryMatrixNames, type CountryListMatrixNote } from "@/lib/country-list-notes";
+import { JORT_RETENTION_DAYS, isTakafulOnlyInsuranceText, isWithinJortRetentionWindow } from "@/lib/compliance-text-filters";
 import type { RiskMappingItem, ActivityItem, ComplianceTask, ActionItem, NewsItem, JortArticleFullTextResult } from "@/types/compliance";
 import { useRouter } from "next/navigation";
 import { Logo } from "@/components/icons/Logo";
@@ -38,7 +39,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { cn } from "@/lib/utils";
 import { useTimeline } from "@/contexts/TimelineContext";
 import { TimelineCard } from "@/components/timeline/TimelineCard";
-import { getJortArticleFullTextAction, summarizeNewsAction } from "./actions";
+import { getJortArticleFullTextAction, summarizeNewsAction, translateJortArticleAction } from "./actions";
 import { useToast } from "@/hooks/use-toast";
 import { Sparkles, Calendar as CalendarIcon, Check, Clock, ChevronLeft, ChevronRight, Copy } from "lucide-react";
 import { useUser } from "@/contexts/UserContext";
@@ -71,7 +72,8 @@ export default function DashboardPage() {
   const [selectedJortItem, setSelectedJortItem] = React.useState<NewsItem | null>(null);
   const [jortArticleLoading, setJortArticleLoading] = React.useState(false);
   const [jortArticleData, setJortArticleData] = React.useState<JortArticleFullTextResult | null>(null);
-  const [jortViewMode, setJortViewMode] = React.useState<'bilingual' | 'ar' | 'fr'>('bilingual');
+  const [jortViewMode, setJortViewMode] = React.useState<'original' | 'fr'>('original');
+  const [jortTranslating, setJortTranslating] = React.useState(false);
   const [jortCopied, setJortCopied] = React.useState(false);
   const jortArticleCacheRef = React.useRef<Record<string, JortArticleFullTextResult>>({});
   const [selectedCountryListNames, setSelectedCountryListNames] = React.useState<string[]>([]);
@@ -113,8 +115,17 @@ export default function DashboardPage() {
   const [isNewsModalOpen, setIsNewsModalOpen] = React.useState(false);
   const [newsModalSearch, setNewsModalSearch] = React.useState('');
 
-  // Helper : Identifier les textes concernant le secteur des assurances (y compris BCT pour assurances / bancassurance)
+  // Helper : Identifier les textes concernant le secteur des assurances (hors textes Takaful seuls)
   const isInsuranceItem = React.useCallback((item: NewsItem) => {
+    const rawFullText = [
+      item.title,
+      item.description,
+      item.originalTitle,
+      item.originalDescription,
+      item.jortMeta?.sectionHeading,
+      ...(item.jortMeta?.keyClauses || []),
+    ].filter(Boolean).join(' ');
+    if (isTakafulOnlyInsuranceText(rawFullText)) return false;
     if (item.sector === 'assurance') return true;
     if (item.source === 'CGA' || item.flashType === 'CGA') return true;
     const text = (item.title + " " + (item.description || ""))
@@ -167,6 +178,18 @@ export default function DashboardPage() {
   const displayableNews = React.useMemo(() => {
     const adminNoiseRx = /avis de consultation|consultation n°|appel d['’]offres?|march[ée] public|cahier des charges|d[ée]signation d['’]un consultant|consultant \(erp\)|concours externe|concours interne|ouverture de concours|avis de recrutement/i;
     return news.filter(n => {
+      const fullText = [
+        n.title,
+        n.description,
+        n.originalTitle,
+        n.originalDescription,
+        n.jortMeta?.sectionHeading,
+        ...(n.jortMeta?.keyClauses || []),
+      ].filter(Boolean).join(' ');
+      if (isTakafulOnlyInsuranceText(fullText)) return false;
+      if (n.source === 'JORT' && !isWithinJortRetentionWindow(n.date, Date.now(), JORT_RETENTION_DAYS)) {
+        return false;
+      }
       if (isPureBankingOnly(n)) return false;
       const text = `${n.title || ''} ${n.description || ''}`;
       if (adminNoiseRx.test(text) && !/\b(décret|arrêté|circulaire|règlement n°|loi n°|lcb-ft|lab-ft|blanchiment)\b/i.test(text)) {
@@ -252,14 +275,18 @@ export default function DashboardPage() {
 
   const flashItems = React.useMemo(() => {
     const cgaNormativeRx = /r[eè]glement|avenant|circulaire|lcb-ft|lab-ft|blanchiment|agr[eé]ment|norme|loi|d[eé]cret|arr[eê]t[eé]|sanction|gel des avoirs|code des assurances/i;
-    // Conserver tous les flashs pertinents (JORT assurances/conformité, CGA, BCT assurances, listes GAFI/UE) triés du plus récent et priorisant l'assurance.
+    const nowMs = Date.now();
+    // Conserver tous les flashs pertinents (JORT non expirés, CGA, BCT assurances, listes GAFI/UE) triés du plus récent et priorisant l'assurance.
     return displayableNews
       .filter(n => (
-        n.countryListChange ||
-        n.isFlash ||
-        (n.source === 'JORT' && isInsuranceItem(n)) ||
-        (n.source === 'CGA' && cgaNormativeRx.test(n.title || '')) ||
-        (n.source === 'BCT' && isInsuranceItem(n))
+        (n.source !== 'JORT' || isWithinJortRetentionWindow(n.date, nowMs, JORT_RETENTION_DAYS)) &&
+        (
+          n.countryListChange ||
+          n.isFlash ||
+          (n.source === 'JORT' && isInsuranceItem(n)) ||
+          (n.source === 'CGA' && cgaNormativeRx.test(n.title || '')) ||
+          (n.source === 'BCT' && isInsuranceItem(n))
+        )
       ) && !dismissedFlashIds.includes(n.id))
       .sort((a, b) => {
         const dateDiff = new Date(b.date).getTime() - new Date(a.date).getTime();
@@ -453,7 +480,8 @@ export default function DashboardPage() {
   const handleOpenJortArticleModal = async (item: NewsItem) => {
     setSelectedJortItem(item);
     setJortCopied(false);
-    setJortViewMode('bilingual');
+    setJortTranslating(false);
+    setJortViewMode('original');
     setIsJortModalOpen(true);
 
     const cacheKey = item.id || item.title;
@@ -471,13 +499,15 @@ export default function DashboardPage() {
       jortArticleCacheRef.current[cacheKey] = result;
       setJortArticleData(result);
     } catch {
+      const fallbackText = item.originalDescription || item.description || "Contenu indisponible.";
       setJortArticleData({
         articleLabel: item.title || "Article JORT",
         issueLabel: "JORT",
         date: item.date || "",
-        arabicText: item.originalDescription || item.description || "Contenu indisponible.",
-        frenchSummary: item.description || "",
-        frenchTranslation: item.description || "",
+        language: /[\u0600-\u06FF]/.test(fallbackText) ? "ar" : "fr",
+        arabicText: fallbackText,
+        frenchSummary: "",
+        frenchTranslation: "",
         coverage: "partial",
         sourceMode: "cached-metadata",
         officialUrl: item.url,
@@ -485,6 +515,60 @@ export default function DashboardPage() {
       });
     } finally {
       setJortArticleLoading(false);
+    }
+  };
+
+  const isJortArticleFrench = React.useMemo(() => {
+    if (!jortArticleData) return false;
+    if (jortArticleData.language === 'fr') return true;
+    const raw = [
+      jortArticleData.arabicHeading,
+      jortArticleData.arabicText,
+      ...(jortArticleData.additionalClauses || []),
+    ].filter(Boolean).join(' ');
+    return raw.length > 0 && !/[\u0600-\u06FF]/.test(raw);
+  }, [jortArticleData]);
+
+  const handleSwitchJortViewMode = async (mode: 'original' | 'fr') => {
+    setJortViewMode(mode);
+    if (mode !== 'fr' || !jortArticleData || isJortArticleFrench || jortArticleData.frenchTranslation || jortTranslating) {
+      return;
+    }
+    setJortTranslating(true);
+    try {
+      const tr = await translateJortArticleAction({
+        arabicHeading: jortArticleData.arabicHeading,
+        arabicText: jortArticleData.arabicText,
+        additionalClauses: jortArticleData.additionalClauses,
+        issueLabel: jortArticleData.issueLabel,
+        articleLabel: jortArticleData.articleLabel,
+      });
+      if (!tr.error && (tr.frenchTranslation || tr.frenchSummary)) {
+        const updated: JortArticleFullTextResult = {
+          ...jortArticleData,
+          frenchSummary: tr.frenchSummary || jortArticleData.frenchSummary,
+          frenchTranslation: tr.frenchTranslation || jortArticleData.frenchTranslation,
+        };
+        setJortArticleData(updated);
+        if (selectedJortItem) {
+          const cacheKey = selectedJortItem.id || selectedJortItem.title;
+          jortArticleCacheRef.current[cacheKey] = updated;
+        }
+      } else if (tr.error) {
+        toast({
+          variant: "destructive",
+          title: "Traduction indisponible",
+          description: tr.error,
+        });
+      }
+    } catch {
+      toast({
+        variant: "destructive",
+        title: "Traduction indisponible",
+        description: "Impossible de traduire cet article JORT pour le moment.",
+      });
+    } finally {
+      setJortTranslating(false);
     }
   };
 
@@ -504,11 +588,12 @@ export default function DashboardPage() {
 
   const handleCopyJortArticle = async () => {
     if (!jortArticleData) return;
+    const langTag = isJortArticleFrench ? 'FR' : 'AR';
     const parts = [
       `${selectedJortItem?.title || `${jortArticleData.articleLabel} — JORT ${jortArticleData.issueLabel}`}`,
       jortArticleData.frenchSummary ? `\nRésumé (FR) :\n${jortArticleData.frenchSummary}` : '',
       jortArticleData.arabicHeading ? `\n${jortArticleData.arabicHeading}` : '',
-      `\nTexte officiel (AR) :\n${jortArticleData.arabicText}`,
+      `\nTexte officiel (${langTag}) :\n${jortArticleData.arabicText}`,
       ...(jortArticleData.additionalClauses?.length
         ? [`\nDispositions complémentaires :\n${jortArticleData.additionalClauses.join('\n\n')}`]
         : []),
@@ -519,7 +604,7 @@ export default function DashboardPage() {
       setJortCopied(true);
       toast({
         title: "Article JORT copié",
-        description: "Le texte complet de l'article et sa traduction ont été copiés.",
+        description: "Le texte complet de l'article a été copié.",
       });
       setTimeout(() => setJortCopied(false), 2500);
     } catch {
@@ -2139,7 +2224,7 @@ export default function DashboardPage() {
                       </Badge>
                     )}
                     <span className="text-[10px] text-rose-200/80 font-medium">
-                      {activeFlash.source === 'JORT' ? 'Détecté le' : 'Publié le'} {format(parseISO(activeFlash.date), 'dd MMMM yyyy', { locale: fr })}
+                      Publié le {format(parseISO(activeFlash.date), 'dd MMMM yyyy', { locale: fr })}
                     </span>
                     {flashItems.length > 1 && (
                       <div className="inline-flex items-center gap-1 ml-1 bg-white/10 border border-rose-400/30 rounded-full px-1.5 py-0.5 text-[10px] font-bold text-rose-100">
@@ -2166,13 +2251,14 @@ export default function DashboardPage() {
                     )}
                   </div>
                   <h4
+                    dir="auto"
                     className="text-xs sm:text-sm font-bold text-white leading-snug line-clamp-2 sm:line-clamp-none pr-5 lg:pr-0"
                     title={isInsuranceItem(activeFlash) ? "Texte officiel prioritaire - Secteur Assurances" : undefined}
                   >
                     {showOriginalTitle && activeFlash.originalTitle ? activeFlash.originalTitle : activeFlash.title}
                   </h4>
                   {(showOriginalTitle && activeFlash.originalDescription ? activeFlash.originalDescription : activeFlash.description) && (
-                    <p className="hidden sm:block text-xs text-rose-100/75 line-clamp-2 leading-relaxed">
+                    <p dir="auto" className="hidden sm:block text-xs text-rose-100/75 line-clamp-2 leading-relaxed">
                       {showOriginalTitle && activeFlash.originalDescription ? activeFlash.originalDescription : activeFlash.description}
                     </p>
                   )}
@@ -3498,6 +3584,7 @@ export default function DashboardPage() {
                           </div>
                         </div>
                         <p
+                          dir="auto"
                           className="text-[12.5px] font-bold leading-snug line-clamp-2 text-slate-700 dark:text-slate-300 group-hover/item:text-primary transition-colors"
                           title={
                             isInsurance
@@ -3803,8 +3890,9 @@ export default function DashboardPage() {
                         {item.source === 'JORT' ? (
                           <button
                             type="button"
+                            dir="auto"
                             onClick={() => handleOpenJortArticleModal(item)}
-                            className="text-left text-sm font-bold text-slate-800 dark:text-slate-100 hover:text-primary transition-colors"
+                            className="text-start text-sm font-bold text-slate-800 dark:text-slate-100 hover:text-primary transition-colors"
                             title={
                               isInsurance
                                 ? (item.isTranslated && !showOriginalTitle && item.originalTitle
@@ -3840,7 +3928,7 @@ export default function DashboardPage() {
                         )}
 
                         {item.description && (
-                          <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 leading-relaxed">
+                          <p dir="auto" className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 leading-relaxed">
                             {showOriginalTitle && item.originalDescription ? item.originalDescription : item.description}
                           </p>
                         )}
@@ -4523,7 +4611,7 @@ export default function DashboardPage() {
                       </span>
                     )}
                   </div>
-                  <DialogTitle className="text-base sm:text-lg font-black tracking-tight text-slate-900 dark:text-white leading-snug">
+                  <DialogTitle dir="auto" className="text-base sm:text-lg font-black tracking-tight text-slate-900 dark:text-white leading-snug">
                     {selectedJortItem?.title || `${jortArticleData?.articleLabel || 'Article JORT'} — JORT ${jortArticleData?.issueLabel || ''}`}
                   </DialogTitle>
                   <DialogDescription className="text-xs text-slate-500">
@@ -4537,40 +4625,31 @@ export default function DashboardPage() {
               <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700">
                 <button
                   type="button"
-                  onClick={() => setJortViewMode('bilingual')}
+                  onClick={() => void handleSwitchJortViewMode('original')}
                   className={cn(
                     "px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all",
-                    jortViewMode === 'bilingual'
+                    jortViewMode === 'original'
                       ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm"
                       : "text-slate-500 hover:text-slate-800 dark:text-slate-400"
                   )}
                 >
-                  Bilingue (AR + FR)
+                  {isJortArticleFrench ? "Texte officiel JORT (FR)" : "Texte officiel JORT"}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setJortViewMode('ar')}
-                  className={cn(
-                    "px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all",
-                    jortViewMode === 'ar'
-                      ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm"
-                      : "text-slate-500 hover:text-slate-800 dark:text-slate-400"
-                  )}
-                >
-                  Texte arabe officiel
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setJortViewMode('fr')}
-                  className={cn(
-                    "px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all",
-                    jortViewMode === 'fr'
-                      ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm"
-                      : "text-slate-500 hover:text-slate-800 dark:text-slate-400"
-                  )}
-                >
-                  Traduction française
-                </button>
+                {!isJortArticleFrench && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSwitchJortViewMode('fr')}
+                    disabled={jortArticleLoading || !jortArticleData}
+                    className={cn(
+                      "px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all",
+                      jortViewMode === 'fr'
+                        ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm"
+                        : "text-slate-500 hover:text-slate-800 dark:text-slate-400"
+                    )}
+                  >
+                    Traduction française
+                  </button>
+                )}
               </div>
 
               <Button
@@ -4608,22 +4687,11 @@ export default function DashboardPage() {
                   </div>
                 )}
 
-                {jortViewMode !== 'ar' && jortArticleData.frenchSummary && (
-                  <div className="p-4 rounded-2xl bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200/80 dark:border-rose-900/50 space-y-1.5">
-                    <p className="text-[10px] font-black uppercase tracking-widest text-rose-700 dark:text-rose-300">
-                      Synthèse Conformité (FR)
-                    </p>
-                    <p className="text-sm font-semibold text-slate-800 dark:text-slate-100 leading-relaxed">
-                      {jortArticleData.frenchSummary}
-                    </p>
-                  </div>
-                )}
-
-                {jortViewMode !== 'fr' && (
+                {jortViewMode === 'original' && (
                   <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 space-y-4">
                     <div className="flex items-center justify-between border-b border-slate-200/70 dark:border-slate-800 pb-2">
                       <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
-                        النص الرسمي الكامل للمقتضى (AR)
+                        {isJortArticleFrench ? "Texte officiel JORT (Français)" : "النص الرسمي (JORT — العربية)"}
                       </span>
                       <span className="text-[11px] font-bold text-slate-500">
                         {jortArticleData.articleLabel}
@@ -4632,18 +4700,24 @@ export default function DashboardPage() {
 
                     {jortArticleData.arabicHeading && (
                       <h4
-                        dir="rtl"
-                        lang="ar"
-                        className="text-base font-black text-rose-900 dark:text-rose-200 leading-relaxed border-r-4 border-rose-500 pr-3"
+                        dir={isJortArticleFrench ? "ltr" : "rtl"}
+                        lang={isJortArticleFrench ? "fr" : "ar"}
+                        className={cn(
+                          "text-base font-black text-rose-900 dark:text-rose-200 leading-relaxed",
+                          isJortArticleFrench ? "border-l-4 border-rose-500 pl-3" : "border-r-4 border-rose-500 pr-3"
+                        )}
                       >
                         {jortArticleData.arabicHeading}
                       </h4>
                     )}
 
                     <div
-                      dir="rtl"
-                      lang="ar"
-                      className="text-[15px] text-slate-900 dark:text-slate-100 whitespace-pre-line leading-[2.05] font-medium"
+                      dir={isJortArticleFrench ? "ltr" : "rtl"}
+                      lang={isJortArticleFrench ? "fr" : "ar"}
+                      className={cn(
+                        "text-[15px] text-slate-900 dark:text-slate-100 whitespace-pre-line font-medium",
+                        isJortArticleFrench ? "leading-relaxed" : "leading-[2.05]"
+                      )}
                     >
                       {jortArticleData.arabicText}
                     </div>
@@ -4656,9 +4730,12 @@ export default function DashboardPage() {
                         {jortArticleData.additionalClauses.map((clause, cIdx) => (
                           <div
                             key={cIdx}
-                            dir="rtl"
-                            lang="ar"
-                            className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 text-[14px] text-slate-800 dark:text-slate-200 whitespace-pre-line leading-[1.95]"
+                            dir={isJortArticleFrench ? "ltr" : "rtl"}
+                            lang={isJortArticleFrench ? "fr" : "ar"}
+                            className={cn(
+                              "p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 text-[14px] text-slate-800 dark:text-slate-200 whitespace-pre-line",
+                              isJortArticleFrench ? "leading-relaxed" : "leading-[1.95]"
+                            )}
                           >
                             {clause}
                           </div>
@@ -4674,14 +4751,37 @@ export default function DashboardPage() {
                   </div>
                 )}
 
-                {jortViewMode !== 'ar' && jortArticleData.frenchTranslation && (
-                  <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 space-y-2.5">
-                    <p className="text-[10px] font-black uppercase tracking-widest text-slate-500 border-b border-slate-100 dark:border-slate-800 pb-2">
-                      Traduction française de l&apos;article
-                    </p>
-                    <div className="text-sm text-slate-700 dark:text-slate-200 whitespace-pre-line leading-relaxed">
-                      {jortArticleData.frenchTranslation}
-                    </div>
+                {jortViewMode === 'fr' && (
+                  <div className="space-y-4">
+                    {jortTranslating ? (
+                      <div className="py-12 flex flex-col items-center justify-center gap-3 text-center">
+                        <RefreshCw className="h-6 w-6 text-rose-500 animate-spin" />
+                        <p className="text-xs font-semibold text-slate-500">Traduction française en cours…</p>
+                      </div>
+                    ) : (
+                      <>
+                        {jortArticleData.frenchSummary && (
+                          <div className="p-4 rounded-2xl bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200/80 dark:border-rose-900/50 space-y-1.5">
+                            <p className="text-[10px] font-black uppercase tracking-widest text-rose-700 dark:text-rose-300">
+                              Synthèse Conformité (FR)
+                            </p>
+                            <p className="text-sm font-semibold text-slate-800 dark:text-slate-100 leading-relaxed">
+                              {jortArticleData.frenchSummary}
+                            </p>
+                          </div>
+                        )}
+                        {jortArticleData.frenchTranslation && (
+                          <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 space-y-2.5">
+                            <p className="text-[10px] font-black uppercase tracking-widest text-slate-500 border-b border-slate-100 dark:border-slate-800 pb-2">
+                              Traduction française de l&apos;article
+                            </p>
+                            <div className="text-sm text-slate-700 dark:text-slate-200 whitespace-pre-line leading-relaxed">
+                              {jortArticleData.frenchTranslation}
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    )}
                   </div>
                 )}
               </>

@@ -277,6 +277,7 @@ export interface JortArticleFullTextResult {
   articleLabel: string;
   issueLabel: string;
   date: string;
+  language?: 'ar' | 'fr';
   arabicHeading?: string;
   arabicText: string;
   additionalClauses?: string[];
