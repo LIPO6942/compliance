@@ -1489,14 +1489,19 @@ function isJortArticleHeading(text: string, articleNum: number): boolean {
     return pattern.test(clean);
 }
 
-function normalizeJortAlignWithMap(s: string): { norm: string; idxMap: number[] } {
+function normalizeJortAlignWithMap(s: string): { norm: string; startMap: number[]; endMap: number[] } {
     const out: string[] = [];
-    const idxMap: number[] = [];
+    const startMap: number[] = [];
+    const endMap: number[] = [];
     let i = 0;
     let lastSpace = false;
     while (i < s.length) {
+        const chStart = i;
         let ch = s[i];
         if ((ch >= '\u064B' && ch <= '\u0652') || ch === '\u0670') {
+            if (endMap.length > 0 && endMap[endMap.length - 1] === i) {
+                endMap[endMap.length - 1] = i + 1;
+            }
             i += 1;
             continue;
         }
@@ -1507,7 +1512,8 @@ function normalizeJortAlignWithMap(s: string): { norm: string; idxMap: number[] 
         if (/\s/.test(ch)) {
             if (out.length > 0 && !lastSpace) {
                 out.push(' ');
-                idxMap.push(i + 1);
+                startMap.push(chStart);
+                endMap.push(i + 1);
                 lastSpace = true;
             }
             i += 1;
@@ -1518,35 +1524,31 @@ function normalizeJortAlignWithMap(s: string): { norm: string; idxMap: number[] 
             let j = i + 1;
             while (j < s.length && /\d/.test(s[j])) {
                 out.push(s[j]);
-                idxMap.push(j + 1);
+                startMap.push(j);
+                endMap.push(j + 1);
                 j += 1;
             }
             out.push('%');
-            idxMap.push(j);
+            startMap.push(chStart);
+            endMap.push(j);
             lastSpace = false;
             i = j;
             continue;
         }
 
         out.push(ch.toLowerCase());
-        idxMap.push(i + 1);
+        startMap.push(chStart);
+        endMap.push(i + 1);
         lastSpace = false;
         i += 1;
     }
-    return { norm: out.join(''), idxMap };
+    return { norm: out.join(''), startMap, endMap };
 }
 
 function mergeJortForwardStrict(doc: string, snip: string): string | null {
     const tailRaw = doc.slice(-220);
     const nTail = normalizeJortAlignWithMap(tailRaw).norm.trimEnd();
-    const { norm: nSnip, idxMap: mapSnip } = normalizeJortAlignWithMap(snip);
-
-    // Empêcher toute collision entre deux lois d'années différentes sur une même page (ex: 2024 vs 2000)
-    const yearsTail = nTail.slice(-55).match(/\b(?:19\d\d|20\d\d)\b/g);
-    const yearsSnip = nSnip.slice(0, 42).match(/\b(?:19\d\d|20\d\d)\b/g);
-    if (yearsTail && yearsSnip && yearsTail[yearsTail.length - 1] !== yearsSnip[0]) {
-        return null;
-    }
+    const { norm: nSnip, endMap: endMapSnip } = normalizeJortAlignWithMap(snip);
 
     const leadingSpaces = nSnip.length - nSnip.trimStart().length;
     const startOffsets = [leadingSpaces];
@@ -1562,8 +1564,9 @@ function mergeJortForwardStrict(doc: string, snip: string): string | null {
             const sub = rem.slice(0, k);
             const wordCount = sub.trim().split(/\s+/).filter(Boolean).length;
             if (nTail.endsWith(sub) && (wordCount >= 2 || sub.length >= 10)) {
-                if (offset + k < nSnip.length) {
-                    const rawCut = mapSnip[offset + k];
+                const lastOverlapIdx = offset + k - 1;
+                if (lastOverlapIdx < endMapSnip.length) {
+                    const rawCut = endMapSnip[lastOverlapIdx];
                     const add = snip.slice(rawCut);
                     if (add.trim().length >= 2) {
                         const needSp = Boolean(
@@ -1585,7 +1588,7 @@ function mergeJortForwardStrict(doc: string, snip: string): string | null {
 function mergeJortBackwardStrict(doc: string, snip: string): string | null {
     const headRaw = doc.slice(0, 220);
     const nHead = normalizeJortAlignWithMap(headRaw).norm.trimStart();
-    const { norm: nSnip, idxMap: mapSnip } = normalizeJortAlignWithMap(snip);
+    const { norm: nSnip, startMap: startMapSnip } = normalizeJortAlignWithMap(snip);
     const nSnipR = nSnip.trimEnd();
 
     const endOffsets = [nSnipR.length];
@@ -1599,8 +1602,9 @@ function mergeJortBackwardStrict(doc: string, snip: string): string | null {
             const pref = nHead.slice(0, k);
             const wordCount = pref.trim().split(/\s+/).filter(Boolean).length;
             if (snipSub.endsWith(pref) && (wordCount >= 2 || pref.length >= 10)) {
-                if (endPos - k > 1) {
-                    const rawEnd = mapSnip[endPos - k];
+                const overlapStartIdx = endPos - k;
+                if (overlapStartIdx > 0 && overlapStartIdx < startMapSnip.length) {
+                    const rawEnd = startMapSnip[overlapStartIdx];
                     const preAdd = snip.slice(0, rawEnd);
                     if (preAdd.trim().length >= 2) {
                         const needSp = !/\s$/.test(preAdd) && !/^\s/.test(doc);
@@ -1636,23 +1640,23 @@ async function fetchPublicJortSearchJson(
         ? { Authorization: `Bearer ${options.apiKey}`, Accept: 'application/json' }
         : JORT_PUBLIC_HEADERS;
 
-        for (let attempt = 0; attempt < 2; attempt++) {
-            try {
-                const res = await fetch(url, {
-                    headers,
-                    cache: 'no-store',
-                    signal: AbortSignal.timeout(6500),
-                });
-                if ((res.status === 429 || res.status === 500) && attempt === 0) {
-                    await sleepMs(1200);
-                    continue;
-                }
-                if (!res.ok) return null;
-                return (await res.json()) as JortSearchWithTotal;
-            } catch {
-                if (attempt === 0) await sleepMs(350);
+    for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+            const res = await fetch(url, {
+                headers,
+                cache: 'no-store',
+                signal: AbortSignal.timeout(6500),
+            });
+            if ((res.status === 429 || res.status === 500) && attempt < 2) {
+                await sleepMs(1500 * (attempt + 1));
+                continue;
             }
+            if (!res.ok) return null;
+            return (await res.json()) as JortSearchWithTotal;
+        } catch {
+            if (attempt < 2) await sleepMs(350);
         }
+    }
     return null;
 }
 
@@ -1965,6 +1969,7 @@ function buildCoherentJortTitleAndExcerpt(
     const primaryBody = [cleanOpening, ...cleanClauses.slice(0, 2)].filter(Boolean).join('\n\n').trim();
     const stripLeadingArtPrefix = (raw: string) => raw
         .replace(/^\s*(?:الفصل|Article|Art\.?)\s*(?:\d+|1er|premier|الأول|الاول)\s*[-–:.]\s*/i, '')
+        .replace(/^\s*(?:\(?\d+\)|[-•])\s*/g, '')
         .trim();
     const firstSentenceMatch = (heading || stripLeadingArtPrefix(cleanOpening) || stripLeadingArtPrefix(primaryBody)).match(/^[^\n.!؟؛]+(?:[.!؟؛])?/);
     let titleCandidate = (heading || firstSentenceMatch?.[0] || stripLeadingArtPrefix(cleanOpening) || articleLabel)
@@ -2666,7 +2671,7 @@ export async function fetchJortArticleFullText(item: {
         page,
         language,
         articleNum,
-        maxCalls: 36,
+        maxCalls: 24,
         seedSnippets,
     });
 
@@ -3174,16 +3179,16 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             let extracted: JortExtractedArticle | null = null;
             if (cand.v1Pages) {
                 extracted = sliceJortArticleFromIssuePages(cand.v1Pages, cand.group.page, cand.articleNum);
-            } else if (reconstructedCount < 8) {
+            } else if (reconstructedCount < 4) {
                 reconstructedCount += 1;
-                if (reconstructedCount > 1) await sleepMs(120);
+                if (reconstructedCount > 1) await sleepMs(180);
                 extracted = await reconstructJortArticleFromPublicSearch({
                     year: cand.year,
                     issue: cand.issueNo,
                     page: cand.group.page,
                     language: cand.group.language,
                     articleNum: cand.articleNum,
-                    maxCalls: 6,
+                    maxCalls: 8,
                     seedSnippets: scopedSeeds,
                 });
             }

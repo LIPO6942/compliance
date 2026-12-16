@@ -4771,12 +4771,6 @@ export default function DashboardPage() {
                         ))}
                       </div>
                     )}
-
-                    {jortArticleData.coverage === 'partial' && (
-                      <p className="text-[11px] text-slate-500 pt-2 border-t border-slate-200/60 dark:border-slate-800">
-                        Note : extraction réalisée via l&apos;index public du JORT. Pour obtenir 100 % du texte continu sans coupure de recherche sur les très longs articles, vous pouvez configurer <code className="px-1 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800">JORT_API_KEY</code>.
-                      </p>
-                    )}
                   </div>
                 )}
 
