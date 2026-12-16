@@ -1562,8 +1562,8 @@ function mergeJortForwardStrict(doc: string, snip: string): string | null {
             const sub = rem.slice(0, k);
             const wordCount = sub.trim().split(/\s+/).filter(Boolean).length;
             if (nTail.endsWith(sub) && (wordCount >= 2 || sub.length >= 10)) {
-                if (offset + k < nSnip.length - 1) {
-                    const rawCut = mapSnip[offset + k - 1];
+                if (offset + k < nSnip.length) {
+                    const rawCut = mapSnip[offset + k];
                     const add = snip.slice(rawCut);
                     if (add.trim().length >= 2) {
                         const needSp = Boolean(
@@ -1600,7 +1600,7 @@ function mergeJortBackwardStrict(doc: string, snip: string): string | null {
             const wordCount = pref.trim().split(/\s+/).filter(Boolean).length;
             if (snipSub.endsWith(pref) && (wordCount >= 2 || pref.length >= 10)) {
                 if (endPos - k > 1) {
-                    const rawEnd = mapSnip[endPos - k - 1];
+                    const rawEnd = mapSnip[endPos - k];
                     const preAdd = snip.slice(0, rawEnd);
                     if (preAdd.trim().length >= 2) {
                         const needSp = !/\s$/.test(preAdd) && !/^\s/.test(doc);
@@ -1878,9 +1878,9 @@ function buildJortWalkerQueries(
 
 function trimToCoherentJortBoundaries(
     rawText: string,
-    options: { atStartComplete?: boolean; atEndComplete?: boolean; minKeepChars?: number } = {}
+    options: { atStartComplete?: boolean; atEndComplete?: boolean; minKeepChars?: number; requireCompleteSentence?: boolean } = {}
 ): string {
-    const { atStartComplete = false, atEndComplete = false, minKeepChars = 35 } = options;
+    const { atStartComplete = false, atEndComplete = false, minKeepChars = 35, requireCompleteSentence = false } = options;
     let text = formatCleanJortText(rawText)
         .replace(/^\s*(?:\.{2,}|…)+\s*/u, '')
         .replace(/\s*(?:\.{2,}|…)+\s*$/u, '')
@@ -1890,7 +1890,7 @@ function trimToCoherentJortBoundaries(
     if (!atStartComplete) {
         // Si le début est coupé au milieu d'un mot avant une ligne d'article ou une phrase nette, sauter au vrai début
         const firstBreak = text.search(/\n+(?=(?:الفصل|Article|Art\.?|1\)|\(1\)|[-•]|Vu\s))/i);
-        if (firstBreak > 0 && firstBreak <= 48 && text.length - firstBreak >= minKeepChars) {
+        if (firstBreak > 0 && firstBreak <= 55 && text.length - firstBreak >= minKeepChars) {
             const beforeBreak = text.slice(0, firstBreak).trim();
             if (!/^(?:الفصل|Article|أمر|مرسوم|قانون|قرار|Décret|Arrêté|Loi)\b/i.test(beforeBreak)) {
                 text = text.slice(firstBreak).trim();
@@ -1898,34 +1898,45 @@ function trimToCoherentJortBoundaries(
         }
         // Retirer un fragment de fin de mot en tête (ex: "on, Vu le..." ou "ية (الكوميسا..." ou "ى مؤسسات...")
         text = text
-            .replace(/^[a-zàâäéèêëïîôöùûüç]{1,4},\s+(?=[A-ZÀÂÉÈÊ])/u, '')
-            .replace(/^(?:ية|ة|مين|لى|ى)\s+(?=[\u0621-\u064A(])/u, '')
+            .replace(/^[a-zàâäéèêëïîôöùûüç]{1,5},\s+(?=[A-ZÀÂÉÈÊ])/u, '')
+            .replace(/^(?:ية|ة|مين|لى|ى|ار)\s+(?=[\u0621-\u064A(])/u, '')
             .replace(/^[^\p{L}\p{N}(#]+/u, '')
             .trim();
     }
 
     if (!atEndComplete) {
-        // Vérifier si le texte se termine proprement (fin de phrase ou bloc complet)
-        const endsCleanSentence = /[.!؟؛»)]\s*$/.test(text);
+        // Vérifier si le texte se termine proprement (fin de phrase réelle, sans jamais accepter ")" comme "(30)" isolé)
+        const endsCleanSentence = /[.!؟؛»]\s*$/.test(text);
         const endsWithDanglingWord =
-            /(?:\n\s*[-•*]\s*\S{0,8}|\s+(?:على|من|في|عن|إلى|الى|او|أو|ب|ل|مع|بعد|قبل|كل|هذا|هذه|de|du|des|et|ou|à|au|le|la|les|par|pour|un|une|qui|que|dont|dans|avec|sur)|:\s*|\s+[a-zA-Z]|\s+[\u0621-\u064A]{1,2})\s*$/u.test(text);
+            /(?:\n\s*[-•*]\s*\S{0,12}|\s+(?:على|من|في|عن|إلى|الى|او|أو|ب|ل|مع|بعد|قبل|كل|هذا|هذه|de|du|des|et|ou|à|au|le|la|les|par|pour|un|une|qui|que|dont|dans|avec|sur)|\s+[a-zA-Z]|\s+[\u0621-\u064A]{1,2}|\(\d+\))\s*$/u.test(text);
 
         if (!endsCleanSentence || endsWithDanglingWord) {
-            // Chercher la dernière fin de phrase complète après au moins minKeepChars caractères
+            // Chercher la dernière fin de phrase complète (ou ':' introductif devant une liste coupée)
             let lastGoodEnd = -1;
-            const sentenceEndRx = /[.!؟؛»)](?=\s|\n|$)/g;
+            const sentenceEndRx = /[.!؟؛»](?=\s|\n|$)/g;
             let m: RegExpExecArray | null;
             while ((m = sentenceEndRx.exec(text)) !== null) {
                 if (m.index >= minKeepChars) {
                     lastGoodEnd = m.index + 1;
                 }
             }
+            if (lastGoodEnd < minKeepChars) {
+                const colonEndRx = /:(?=\s*(?:\n|-|$))/g;
+                let mc: RegExpExecArray | null;
+                while ((mc = colonEndRx.exec(text)) !== null) {
+                    if (mc.index >= minKeepChars) {
+                        lastGoodEnd = mc.index + 1;
+                    }
+                }
+            }
             if (lastGoodEnd >= minKeepChars) {
                 text = text.slice(0, lastGoodEnd).trim();
+            } else if (requireCompleteSentence) {
+                return '';
             } else {
                 // Sinon retirer au moins une puce incomplète ou un dernier mot/préposition tronqué
                 text = text
-                    .replace(/\n\s*[-•*]\s*\S{0,10}\s*$/u, '')
+                    .replace(/\n\s*[-•*]\s*[^\n]*$/u, '')
                     .replace(/\s+(?:على|من|في|عن|إلى|الى|او|أو|ب|ل|de|du|des|et|ou|à|au|le|la|les|par|pour|un|une)\s*$/u, '')
                     .replace(/\s+\S{1,2}\s*$/u, '')
                     .trim();
@@ -1948,12 +1959,15 @@ function buildCoherentJortTitleAndExcerpt(
         minKeepChars: 30,
     });
     const cleanClauses = clauses
-        .map(c => trimToCoherentJortBoundaries(c, { atStartComplete: false, atEndComplete: false, minKeepChars: 24 }))
-        .filter(c => c.length >= 18);
+        .map(c => trimToCoherentJortBoundaries(c, { atStartComplete: false, atEndComplete: false, minKeepChars: 30, requireCompleteSentence: true }))
+        .filter(c => c.length >= 30);
 
     const primaryBody = [cleanOpening, ...cleanClauses.slice(0, 2)].filter(Boolean).join('\n\n').trim();
-    const firstSentenceMatch = (heading || cleanOpening || primaryBody).match(/^[^\n.!؟؛]+(?:[.!؟؛])?/);
-    let titleCandidate = (heading || firstSentenceMatch?.[0] || cleanOpening || articleLabel)
+    const stripLeadingArtPrefix = (raw: string) => raw
+        .replace(/^\s*(?:الفصل|Article|Art\.?)\s*(?:\d+|1er|premier|الأول|الاول)\s*[-–:.]\s*/i, '')
+        .trim();
+    const firstSentenceMatch = (heading || stripLeadingArtPrefix(cleanOpening) || stripLeadingArtPrefix(primaryBody)).match(/^[^\n.!؟؛]+(?:[.!؟؛])?/);
+    let titleCandidate = (heading || firstSentenceMatch?.[0] || stripLeadingArtPrefix(cleanOpening) || articleLabel)
         .replace(/\s+/g, ' ')
         .trim();
 
@@ -2044,15 +2058,24 @@ async function reconstructJortArticleFromPublicSearch(params: {
             ? (articleNum === 1 ? '"Article premier"' : `"Article ${articleNum}"`)
             : `"الفصل ${articleNum}"`;
         const h0 = await queryHits(startQuery, [page, Math.max(1, page - 1)]);
-        for (const h of h0.hits) {
-            if (isJortArticleHeading(h.snip, articleNum) || new RegExp(`(?:الفصل|Article|Art\\.?)\\s*${articleNum}\\b`, 'i').test(h.snip)) {
-                doc = h.snip;
-                break;
+        const headingHit = h0.hits.find(h => isJortArticleHeading(h.snip, articleNum));
+        if (headingHit) {
+            doc = headingHit.snip;
+        } else {
+            const strictQuery = language === 'fr'
+                ? (articleNum === 1 ? '"Article premier"' : `"Article ${articleNum} -"`)
+                : `"الفصل ${articleNum} -"`;
+            const hStrict = await queryHits(strictQuery, [page, Math.max(1, page - 1)]);
+            const strictHeading = hStrict.hits.find(h => isJortArticleHeading(h.snip, articleNum)) || hStrict.hits[0];
+            if (strictHeading) {
+                doc = strictHeading.snip;
+            } else if (language === 'fr' && articleNum > 1) {
+                const hAlt = await queryHits(`"Art. ${articleNum}"`, [page, Math.max(1, page - 1)]);
+                doc = hAlt.hits.find(h => isJortArticleHeading(h.snip, articleNum))?.snip || hAlt.hits[0]?.snip || null;
             }
-        }
-        if (!doc && language === 'fr' && articleNum > 1) {
-            const hAlt = await queryHits(`"Art. ${articleNum}"`, [page, Math.max(1, page - 1)]);
-            if (hAlt.hits.length > 0) doc = hAlt.hits[0].snip;
+            if (!doc) {
+                doc = h0.hits.find(h => new RegExp(`(?:الفصل|Article|Art\\.?)\\s*${articleNum}\\b`, 'i').test(h.snip))?.snip || null;
+            }
         }
     }
 
@@ -2112,10 +2135,17 @@ async function reconstructJortArticleFromPublicSearch(params: {
                 const cleanPre: string[] = [];
                 for (let i = preLines.length - 1; i >= 0; i--) {
                     const ln = preLines[i];
-                    if (ln.endsWith('.') || /(?:الفصل|Article)\s*\d+/i.test(ln) || /^\d+-\s+/.test(ln)) break;
+                    if (ln.endsWith('.') || /(?:الفصل|Article)\s*\d+/i.test(ln) || /^\d+-\s+/.test(ln)) {
+                        if (/^\d+\s*[-–.]/.test(ln)) cleanPre.unshift(ln);
+                        break;
+                    }
                     cleanPre.unshift(ln);
                 }
-                heading = cleanPre.join(' ').trim();
+                const candHeading = cleanPre.join(' ').trim();
+                // Ne retenir un intitulé pré-article que s'il correspond à un titre de section/acte complet, jamais une fin tronquée de l'article N-1
+                if (/^(?:\d+\s*[-–.]|القسم|الباب|الجزء|الفرع|Titre|Chapitre|Section|Sous-section|أمر|مرسوم|قانون|قرار|Décret|Arrêté|Loi)\b/i.test(candHeading)) {
+                    heading = candHeading;
+                }
             }
             doc = doc.slice(mArt.index).trimStart();
             reachedStart = true;
@@ -2128,7 +2158,7 @@ async function reconstructJortArticleFromPublicSearch(params: {
     let curPage = page;
     let stalled = 0;
     let reachedEnd = false;
-    const reserveForProbes = maxCalls <= 12 ? 2 : 6;
+    const reserveForProbes = maxCalls <= 12 ? 0 : 6;
     let stepCap = Math.max(3, maxCalls - calls - reserveForProbes);
     const nextArtPattern = articleNum
         ? new RegExp(`(?:^|\\n)\\s*(?:#{1,6}\\s*)?(?:الفصل|Article|Art\\.?)\\s*${articleNum + 1}\\s*(?:[.\\-:\\u2013]|\\s+[.\\-:\\u2013])`, 'i')
@@ -2280,27 +2310,62 @@ async function reconstructJortArticleFromPublicSearch(params: {
         });
     }
 
-    // Étendre de 1-2 pas toute clause isolée pour qu'elle forme une phrase complète
-    for (let idx = 0; idx < clauses.length && calls < maxCalls; idx++) {
-        for (let step = 0; step < 2 && calls < maxCalls; step++) {
-            if (/[.!؟؛»)]\s*$/.test(clauses[idx].trim())) break;
-            const cands = buildJortWalkerQueries(clauses[idx], false, language, anchorPhrase).filter(c => !seenQ.has(c.q));
-            if (cands.length === 0) break;
-            const res = await queryHits(cands[0].q, [page, page + 1]);
-            let mergedClause = false;
-            for (const h of res.hits) {
-                const mc = mergeJortForwardStrict(clauses[idx], h.snip);
-                if (mc && mc.trim().length > clauses[idx].trim().length + 2) {
-                    clauses[idx] = mc;
-                    mergedClause = true;
+    // Étendre de façon bidirectionnelle toute clause isolée pour tenter de la raccorder à doc ou former une phrase complète
+    const isCoherentCompleteClause = (rawClause: string): boolean => {
+        const c = rawClause.trim();
+        if (c.length < 36) return false;
+        const cleanStart = /^(?:[-•*]|\(?\d+\)|الفصل|Article|Art\.?|أولا|ثانيا|ثالثا|تتكون|تضاف|يلغى|تلغى|تتكفل|يمكن|يتعين|تخضع|لا\s+يمكن|[A-ZÀÂÉÈÊÔÛÇ])/i.test(c);
+        const cleanEnd = /[.!؟؛»]\s*$/.test(c);
+        return cleanStart && cleanEnd;
+    };
+
+    if (maxCalls >= 18) {
+        for (let idx = 0; idx < clauses.length && calls < maxCalls; idx++) {
+            // Remonter d'abord vers l'arrière pour relier éventuellement la clause directement au corps principal `doc`
+            for (let bStep = 0; bStep < 3 && calls < maxCalls; bStep++) {
+                if (/^(?:[-•*]|\(?\d+\)|الفصل|Article)\b/i.test(clauses[idx].trim())) break;
+                const bCands = buildJortWalkerQueries(clauses[idx], true, language, anchorPhrase).filter(c => !seenQ.has(c.q));
+                if (bCands.length === 0) break;
+                const bRes = await queryHits(bCands[0].q, [page, Math.max(1, page - 1)]);
+                let mergedBack = false;
+                for (const h of bRes.hits) {
+                    const mc = mergeJortBackwardStrict(clauses[idx], h.snip);
+                    if (mc && mc.trim().length > clauses[idx].trim().length + 2) {
+                        clauses[idx] = mc;
+                        mergedBack = true;
+                        break;
+                    }
+                }
+                const bridgedToDoc = mergeJortForwardStrict(doc, clauses[idx]);
+                if (bridgedToDoc) {
+                    doc = bridgedToDoc;
+                    clauses[idx] = '';
                     break;
                 }
+                if (!mergedBack) break;
             }
-            if (!mergedClause) break;
+            if (!clauses[idx]) continue;
+
+            for (let step = 0; step < 3 && calls < maxCalls; step++) {
+                if (/[.!؟؛»]\s*$/.test(clauses[idx].trim())) break;
+                const cands = buildJortWalkerQueries(clauses[idx], false, language, anchorPhrase).filter(c => !seenQ.has(c.q));
+                if (cands.length === 0) break;
+                const res = await queryHits(cands[0].q, [page, page + 1]);
+                let mergedClause = false;
+                for (const h of res.hits) {
+                    const mc = mergeJortForwardStrict(clauses[idx], h.snip);
+                    if (mc && mc.trim().length > clauses[idx].trim().length + 2) {
+                        clauses[idx] = mc;
+                        mergedClause = true;
+                        break;
+                    }
+                }
+                if (!mergedClause) break;
+            }
         }
     }
 
-    const cleanHeading = trimToCoherentJortBoundaries(heading, { atStartComplete: false, atEndComplete: true, minKeepChars: 12 })
+    const cleanHeading = trimToCoherentJortBoundaries(heading, { atStartComplete: true, atEndComplete: true, minKeepChars: 12 })
         .replace(/^(?:ية|ة)\s+(?=\()/, '');
     const cleanOpening = trimToCoherentJortBoundaries(doc, {
         atStartComplete: reachedStart,
@@ -2309,11 +2374,12 @@ async function reconstructJortArticleFromPublicSearch(params: {
     });
     const finalNormOpening = normalizeJortAlignWithMap(`${cleanHeading} ${cleanOpening}`).norm;
     const cleanClauses = clauses
-        .map(c => trimToCoherentJortBoundaries(c, { atStartComplete: false, atEndComplete: false, minKeepChars: 24 }))
+        .filter(Boolean)
+        .map(c => trimToCoherentJortBoundaries(c, { atStartComplete: false, atEndComplete: false, minKeepChars: 35, requireCompleteSentence: true }))
         .filter(c => {
-            if (c.length < 24) return false;
+            if (!isCoherentCompleteClause(c)) return false;
             const cn = normalizeJortAlignWithMap(c).norm;
-            const sample = cn.length > 24 ? cn.slice(4, 24) : cn;
+            const sample = cn.length > 28 ? cn.slice(4, 28) : cn;
             return !sample || !finalNormOpening.includes(sample);
         });
 
@@ -3139,7 +3205,7 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
 
             const coherent = extracted
                 ? buildCoherentJortTitleAndExcerpt(
-                    extracted.heading || cand.rawTitle,
+                    extracted.heading,
                     extracted.opening,
                     extracted.clauses,
                     cand.articleLabel
@@ -4294,23 +4360,28 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
         return dateB - dateA;
     };
 
+    // Séparer JORT (onglet indépendant dans l'UI), Tunisie hors-JORT (plafonné à 25), et International
+    const jortItems = deduplicatedDisplayableNews
+        .filter(item => item.source === 'JORT')
+        .sort(sortChronoWithRecentFlash)
+        .slice(0, 10);
+
     const tunisiaItems = deduplicatedDisplayableNews
-        .filter(item => item.isHighPriority || item.country === 'TN')
+        .filter(item => item.source !== 'JORT' && (item.isHighPriority || item.country === 'TN'))
         .sort(sortChronoWithRecentFlash)
         .slice(0, 25);
 
     const intlItems = deduplicatedDisplayableNews
-        .filter(item => !item.isHighPriority && item.country !== 'TN')
+        .filter(item => item.source !== 'JORT' && !item.isHighPriority && item.country !== 'TN')
         .sort(sortChronoWithRecentFlash)
         .slice(0, 15);
 
-    // Priorité Tunisie puis International dans la liste globale ("Tous").
     // Conserver toutes les annonces de listes détectées même si le flux international est plafonné.
-    const displayedListKeys = new Set([...tunisiaItems, ...intlItems].map(item => item.countryListChange?.key).filter(Boolean));
+    const displayedListKeys = new Set([...jortItems, ...tunisiaItems, ...intlItems].map(item => item.countryListChange?.key).filter(Boolean));
     const remainingListUpdates = deduplicatedListUpdates.filter((item) =>
         !displayedListKeys.has(item.countryListChange?.key)
     );
-    const candidates = [...tunisiaItems, ...intlItems, ...remainingListUpdates];
+    const candidates = [...jortItems, ...tunisiaItems, ...intlItems, ...remainingListUpdates];
 
     // Traduction automatique vers le français pour les articles en anglais ou en arabe
     const translatedResults = await Promise.allSettled(candidates.map(translateNewsItem));

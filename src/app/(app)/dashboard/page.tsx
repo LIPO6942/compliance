@@ -110,7 +110,7 @@ export default function DashboardPage() {
   const [newsSummary, setNewsSummary] = React.useState<string | null>(null);
   const [isSummarizing, setIsSummarizing] = React.useState(false);
   const [isBriefingExpanded, setIsBriefingExpanded] = React.useState(true);
-  const [newsFilter, setNewsFilter] = React.useState<'all' | 'tunisia' | 'intl'>('all');
+  const [newsFilter, setNewsFilter] = React.useState<'all' | 'tunisia' | 'intl' | 'jort'>('all');
   const [showOriginalTitle, setShowOriginalTitle] = React.useState(false);
   const [isNewsModalOpen, setIsNewsModalOpen] = React.useState(false);
   const [newsModalSearch, setNewsModalSearch] = React.useState('');
@@ -220,17 +220,23 @@ export default function DashboardPage() {
     return updates.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
   }, [displayableNews]);
 
-  const tunisiaNewsCount = React.useMemo(() => displayableNews.filter(n => n.isHighPriority || n.country === 'TN').length, [displayableNews]);
-  const intlNewsCount = React.useMemo(() => displayableNews.filter(n => !n.isHighPriority && n.country !== 'TN').length, [displayableNews]);
+  const jortNewsCount = React.useMemo(() => displayableNews.filter(n => n.source === 'JORT').length, [displayableNews]);
+  const nonJortNewsCount = React.useMemo(() => displayableNews.filter(n => n.source !== 'JORT').length, [displayableNews]);
+  const tunisiaNewsCount = React.useMemo(() => displayableNews.filter(n => n.source !== 'JORT' && (n.isHighPriority || n.country === 'TN')).length, [displayableNews]);
+  const intlNewsCount = React.useMemo(() => displayableNews.filter(n => n.source !== 'JORT' && !n.isHighPriority && n.country !== 'TN').length, [displayableNews]);
 
   const filteredNews = React.useMemo(() => {
+    if (newsFilter === 'jort') {
+      return displayableNews.filter(n => n.source === 'JORT');
+    }
     if (newsFilter === 'tunisia') {
-      return displayableNews.filter(n => n.isHighPriority || n.country === 'TN');
+      return displayableNews.filter(n => n.source !== 'JORT' && (n.isHighPriority || n.country === 'TN'));
     }
     if (newsFilter === 'intl') {
-      return displayableNews.filter(n => !n.isHighPriority && n.country !== 'TN');
+      return displayableNews.filter(n => n.source !== 'JORT' && !n.isHighPriority && n.country !== 'TN');
     }
-    return displayableNews;
+    // Dans "Tous", exclure le JORT (affiché dans sa pastille dédiée) afin que les autres sources restent visibles
+    return displayableNews.filter(n => n.source !== 'JORT');
   }, [displayableNews, newsFilter]);
 
   const modalNewsList = React.useMemo(() => {
@@ -3384,8 +3390,8 @@ export default function DashboardPage() {
                 </div>
 
                 {/* Filter Pills & Language Toggle */}
-                <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-1.5">
-                  <div className="flex items-center gap-1">
+                <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-1.5 flex-wrap">
+                  <div className="flex items-center gap-1 flex-wrap">
                     <button
                       onClick={(e) => { e.stopPropagation(); setNewsFilter('tunisia'); }}
                       className={cn(
@@ -3406,7 +3412,7 @@ export default function DashboardPage() {
                           : "bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-white"
                       )}
                     >
-                      Tous ({displayableNews.length})
+                      Tous ({nonJortNewsCount})
                     </button>
                     <button
                       onClick={(e) => { e.stopPropagation(); setNewsFilter('intl'); }}
@@ -3418,6 +3424,18 @@ export default function DashboardPage() {
                       )}
                     >
                       🌍 Intl ({intlNewsCount})
+                    </button>
+                    <button
+                      onClick={(e) => { e.stopPropagation(); setNewsFilter('jort'); }}
+                      className={cn(
+                        "px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider transition-all flex items-center gap-1",
+                        newsFilter === 'jort'
+                          ? "bg-amber-600 text-white shadow-sm shadow-amber-600/30"
+                          : "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800/60 hover:bg-amber-100"
+                      )}
+                      title="Afficher exclusivement les éditions du Journal Officiel (JORT)"
+                    >
+                      📜 JORT ({jortNewsCount})
                     </button>
                   </div>
 
@@ -3708,7 +3726,7 @@ export default function DashboardPage() {
                   </div>
 
                   <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1 flex-wrap">
                       <button
                         onClick={() => setNewsFilter('tunisia')}
                         className={cn(
@@ -3729,7 +3747,7 @@ export default function DashboardPage() {
                             : "bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-white"
                         )}
                       >
-                        Tous ({displayableNews.length})
+                        Tous ({nonJortNewsCount})
                       </button>
                       <button
                         onClick={() => setNewsFilter('intl')}
@@ -3741,6 +3759,17 @@ export default function DashboardPage() {
                         )}
                       >
                         🌍 Intl ({intlNewsCount})
+                      </button>
+                      <button
+                        onClick={() => setNewsFilter('jort')}
+                        className={cn(
+                          "px-3 py-1.5 rounded-full text-[10px] font-black uppercase tracking-wider transition-all",
+                          newsFilter === 'jort'
+                            ? "bg-amber-600 text-white shadow-sm shadow-amber-600/30"
+                            : "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800/60 hover:bg-amber-100"
+                        )}
+                      >
+                        📜 JORT ({jortNewsCount})
                       </button>
                     </div>
 
