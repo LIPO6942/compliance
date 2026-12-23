@@ -9,9 +9,10 @@
  */
 
 import { z } from 'zod';
-import type { NewsItem, NewsFeedDiagnostics, NewsSourceDiagnostic, JortArticleFullTextResult, JortArticleMeta } from '@/types/compliance';
+import type { NewsItem, NewsFeedDiagnostics, NewsSourceDiagnostic, JortArticleFullTextResult, JortArticleMeta, JortReconstructionCursor } from '@/types/compliance';
 import Parser from 'rss-parser';
 import { LEGAL_KNOWLEDGE_BASE } from '../constants/knowledge-base';
+import { formatJortCursorForDisplay, runJortReconstructionStep } from './jort-reconstructor';
 import {
     isTakafulOnlyInsuranceText,
     isWithinJortRetentionWindow,
@@ -1456,288 +1457,6 @@ async function executeJortSearchTier(
 
 const sleepMs = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-function cleanJortSearchSnippet(raw?: string): string {
-    if (!raw) return '';
-    return decodeHtmlEntities(raw.replace(/<\/?mark>/gi, ''))
-        .replace(/\bassurance\s+s\b/gi, 'assurances')
-        .replace(/^\.{3}/, '')
-        .replace(/\.{3}$/, '');
-}
-
-function repairJortOcrText(raw: string): string {
-    return raw
-        .replace(/^\s*(?:\.{2,}|…)+\s*/gu, '')
-        .replace(/\s*(?:\.{2,}|…)+\s*$/gu, '')
-        .replace(/الك\s+وميسا/g, 'الكوميسا')
-        .replace(/ضحا\s+يا/g, 'ضحايا')
-        .replace(/ض\s+حايا/g, 'ضحايا')
-        .replace(/الزلكا\s+ف/g, 'الزلكاف')
-        .replace(/ا\s+لسوق/g, 'السوق')
-        .replace(/ال\s+سوق/g, 'السوق')
-        .replace(/الف\s+ردية/g, 'الفردية')
-        .replace(/إط\s+ار/g, 'إطار')
-        .replace(/اط\s+ار/g, 'اطار')
-        .replace(/التأم\s+ين/g, 'التأمين')
-        .replace(/الق\s+وانين/g, 'القوانين')
-        .replace(/بع\s+نوان/g, 'بعنوان')
-        .replace(/إف\s+ريقية/g, 'إفريقية')
-        .replace(/ا\s+لإفريقية/g, 'الإفريقية')
-        .replace(/د\s+نانير/g, 'دنانير')
-        .replace(/الجماع\s+ية/g, 'الجماعية')
-        .replace(/المك\s+لف/g, 'المكلف')
-        .replace(/التام\s+ين/g, 'التأمين')
-        .replace(/الم\s+شتركين/g, 'المشتركين')
-        .replace(/الصادرا\s+ت/g, 'الصادرات')
-        .replace(/قر\s+ار/g, 'قرار')
-        .replace(/:{2,}/g, ':')
-        .replace(/\n+\s*(?:عدد\s+\d+|صفحة\s+\d+\s*(?:\||$))(?:\s*\n+\s*(?:ال|الرائد[^\n]*))?\s*$/gu, '')
-        .replace(/\bم\s+ن\s+/g, 'من ')
-        .replace(/\bف\s+ي\s+/g, 'في ')
-        .replace(/\bassurance\s+s\b/gi, 'assurances')
-        .replace(/\bnotam\s+ment\b/gi, 'notamment')
-        .replace(/\bConstit\s+ution\b/gi, 'Constitution')
-        .replace(/[٭\u066D]/g, '•');
-}
-
-function cleanRawJortSnippetPreserveNewlines(raw?: string): string {
-    if (!raw) return '';
-    return repairJortOcrText(
-        raw
-            .replace(/&nbsp;/gi, ' ')
-            .replace(/&amp;/gi, '&')
-            .replace(/&quot;/gi, '"')
-            .replace(/&#0*39;|&apos;|&rsquo;|&lsquo;/gi, "'")
-            .replace(/&laquo;/gi, '«')
-            .replace(/&raquo;/gi, '»')
-            .replace(/&deg;/gi, '°')
-            .replace(/&#(\d+);/g, (_m, dec) => String.fromCharCode(Number(dec)))
-            .replace(/<\/?mark>/gi, '')
-    );
-}
-
-function isJortArticleHeading(text: string, articleNum: number): boolean {
-    const clean = toWesternDigits(text);
-    const numPattern = articleNum === 1
-        ? `(?:1|1er|premier|الأول|الاول)`
-        : String(articleNum);
-    const pattern = new RegExp(`(?:^|\\n)\\s*(?:#{1,6}\\s*)?(?:الفصل|Article|Art\\.?)\\s*${numPattern}\\s*(?:[.\\-:\\u2013]|\\s+[.\\-:\\u2013])`, 'i');
-    return pattern.test(clean);
-}
-
-function normalizeJortAlignWithMap(s: string): { norm: string; startMap: number[]; endMap: number[] } {
-    const out: string[] = [];
-    const startMap: number[] = [];
-    const endMap: number[] = [];
-    let i = 0;
-    let lastSpace = false;
-    while (i < s.length) {
-        const chStart = i;
-        let ch = s[i];
-        if ((ch >= '\u064B' && ch <= '\u065F') || ch === '\u0670' || ch === '\u0640') {
-            if (endMap.length > 0 && endMap[endMap.length - 1] === i) {
-                endMap[endMap.length - 1] = i + 1;
-            }
-            i += 1;
-            continue;
-        }
-        if (ch === 'أ' || ch === 'إ' || ch === 'آ') ch = 'ا';
-        else if (ch === 'ى') ch = 'ي';
-        else if ('-\u2013\u2014.,:;()«»"\'/*#٭•'.includes(ch)) ch = ' ';
-
-        if (/\s/.test(ch)) {
-            if (out.length > 0 && !lastSpace) {
-                out.push(' ');
-                startMap.push(chStart);
-                endMap.push(i + 1);
-                lastSpace = true;
-            }
-            i += 1;
-            continue;
-        }
-
-        if (ch === '%' && i + 1 < s.length && /\d/.test(s[i + 1])) {
-            let j = i + 1;
-            while (j < s.length && /\d/.test(s[j])) {
-                out.push(s[j]);
-                startMap.push(j);
-                endMap.push(j + 1);
-                j += 1;
-            }
-            out.push('%');
-            startMap.push(chStart);
-            endMap.push(j);
-            lastSpace = false;
-            i = j;
-            continue;
-        }
-
-        out.push(ch.toLowerCase());
-        startMap.push(chStart);
-        endMap.push(i + 1);
-        lastSpace = false;
-        i += 1;
-    }
-    return { norm: out.join(''), startMap, endMap };
-}
-
-function mergeJortForwardStrict(doc: string, snip: string): string | null {
-    if (!doc || !snip || doc.length > 5000) return null;
-    const tailRaw = doc.slice(-260);
-    const nTail = normalizeJortAlignWithMap(tailRaw).norm.trimEnd();
-    const { norm: nSnip, startMap: startMapSnip, endMap: endMapSnip } = normalizeJortAlignWithMap(snip);
-
-    const leadingSpaces = nSnip.length - nSnip.trimStart().length;
-    const startOffsets = [leadingSpaces];
-    const firstSp = nSnip.indexOf(' ', leadingSpaces);
-    if (firstSp > leadingSpaces && firstSp <= leadingSpaces + 14) {
-        startOffsets.push(firstSp + 1);
-    }
-
-    for (const offset of startOffsets) {
-        const rem = nSnip.slice(offset);
-        const maxK = Math.min(nTail.length, rem.length);
-        for (let k = maxK; k >= 6; k--) {
-            const sub = rem.slice(0, k);
-            const wordCount = sub.trim().split(/\s+/).filter(Boolean).length;
-            if (nTail.endsWith(sub) && (wordCount >= 2 || sub.length >= 10)) {
-                const ovStart = offset < startMapSnip.length ? startMapSnip[offset] : 0;
-                const lastOverlapIdx = offset + k - 1;
-                if (lastOverlapIdx < endMapSnip.length) {
-                    const rawCut = endMapSnip[lastOverlapIdx];
-                    let add = snip.slice(rawCut);
-                    let baseDoc = doc;
-
-                    // Éviter de souder un tiret/clause à une citation entre guillemets (ex: عبارة "أو صناديق المشتركين" الواردة...)
-                    const docHasOpenQuote = /["«][^"»]*$/.test(baseDoc.slice(-80));
-                    const preWin = snip.slice(Math.max(0, ovStart - 25), ovStart);
-                    if (/^\s*["»]/.test(add) && !docHasOpenQuote) {
-                        continue;
-                    }
-                    if (/["«][^"»]*$/.test(preWin) && !docHasOpenQuote) {
-                        continue;
-                    }
-
-                    if (add.startsWith(')') && baseDoc.trimEnd().endsWith(')')) {
-                        add = add.slice(1);
-                    }
-                    if (baseDoc.trimEnd().endsWith('.') && /^\s*\.(?!\.)/.test(add)) {
-                        add = add.replace(/^\s*\./, '');
-                    }
-                    if (baseDoc.trimEnd().endsWith('-') && /^\s*:/.test(add)) {
-                        baseDoc = baseDoc.trimEnd().slice(0, -1).trimEnd();
-                        add = ':' + add.replace(/^\s*:/, '');
-                    }
-
-                    if (add.trim().length >= 2) {
-                        const nAdd = normalizeJortAlignWithMap(add).norm.trim();
-                        if (nAdd.length >= 10 && nTail.includes(nAdd)) {
-                            return null;
-                        }
-                        const needSp = Boolean(
-                            baseDoc &&
-                            !/\s$/.test(baseDoc) &&
-                            rawCut > 0 &&
-                            /\s/.test(snip[rawCut - 1]) &&
-                            !/^\s/.test(add)
-                        );
-                        return baseDoc + (needSp ? ' ' : '') + add;
-                    }
-                }
-            }
-        }
-    }
-    return null;
-}
-
-function mergeJortBackwardStrict(doc: string, snip: string): string | null {
-    if (!doc || !snip || doc.length > 5000) return null;
-    const headRaw = doc.slice(0, 260);
-    const nHead = normalizeJortAlignWithMap(headRaw).norm.trimStart();
-    const { norm: nSnip, startMap: startMapSnip } = normalizeJortAlignWithMap(snip);
-    const nSnipR = nSnip.trimEnd();
-
-    const endOffsets = [nSnipR.length];
-    const lastSp = nSnipR.lastIndexOf(' ');
-    if (lastSp > 6) endOffsets.push(lastSp);
-
-    for (const endPos of endOffsets) {
-        const snipSub = nSnip.slice(0, endPos);
-        const maxK = Math.min(nHead.length, snipSub.length);
-        for (let k = maxK; k >= 6; k--) {
-            const pref = nHead.slice(0, k);
-            const wordCount = pref.trim().split(/\s+/).filter(Boolean).length;
-            if (snipSub.endsWith(pref) && (wordCount >= 2 || pref.length >= 10)) {
-                const overlapStartIdx = endPos - k;
-                if (overlapStartIdx > 0 && overlapStartIdx < startMapSnip.length) {
-                    const rawEnd = startMapSnip[overlapStartIdx];
-                    const preAdd = snip.slice(0, rawEnd);
-                    if (/["«]\s*$/.test(preAdd) && !/^[^"»]*["»]/.test(doc.slice(0, 80))) {
-                        continue;
-                    }
-                    if (preAdd.trim().length >= 2) {
-                        const nPre = normalizeJortAlignWithMap(preAdd).norm.trim();
-                        if (nPre.length >= 10 && nHead.includes(nPre)) {
-                            return null;
-                        }
-                        let cleanDocHead = doc;
-                        const mPreTail = /(["«):])\s*$/.exec(preAdd);
-                        const mDocLead = /^\s*(["«):])/.exec(cleanDocHead);
-                        if (mPreTail && mDocLead && mPreTail[1] === mDocLead[1]) {
-                            cleanDocHead = cleanDocHead.slice(mDocLead[0].length).replace(/^\s+/, '');
-                        }
-                        const needSp = !/\s$/.test(preAdd) && !/^\s/.test(cleanDocHead);
-                        return preAdd + (needSp ? ' ' : '') + cleanDocHead;
-                    }
-                }
-            }
-        }
-    }
-    return null;
-}
-
-type JortSearchWithTotal = JortSearchResponse & { total?: number };
-
-async function fetchPublicJortSearchJson(
-    query: string,
-    year: number,
-    options: { lang?: 'ar' | 'fr'; limit?: number; apiKey?: string } = {}
-): Promise<JortSearchWithTotal | null> {
-    const baseUrl = options.apiKey ? JORT_AUTH_SEARCH_API_URL : JORT_PUBLIC_SEARCH_API_URL;
-    const params = new URLSearchParams({
-        q: query,
-        collection: 'journal-officiel',
-        year: String(year),
-        sort: 'newest',
-        limit: String(options.limit ?? 30),
-    });
-    if (options.lang) {
-        params.set('lang', options.lang);
-    }
-    const url = `${baseUrl}?${params.toString()}`;
-    const headers: Record<string, string> = options.apiKey
-        ? { Authorization: `Bearer ${options.apiKey}`, Accept: 'application/json' }
-        : JORT_PUBLIC_HEADERS;
-
-    for (let attempt = 0; attempt < 3; attempt++) {
-        try {
-            const res = await fetch(url, {
-                headers,
-                cache: 'no-store',
-                signal: AbortSignal.timeout(6500),
-            });
-            if ((res.status === 429 || res.status === 500) && attempt < 2) {
-                await sleepMs(1500 * (attempt + 1));
-                continue;
-            }
-            if (!res.ok) return null;
-            return (await res.json()) as JortSearchWithTotal;
-        } catch {
-            if (attempt < 2) await sleepMs(350);
-        }
-    }
-    return null;
-}
-
 interface JortExtractedArticle {
     heading: string;
     opening: string;
@@ -1867,169 +1586,6 @@ async function fetchJortApiV1IssuePages(
     } catch {
         return null;
     }
-}
-
-function tokenizeJortForQuery(segment: string): string[] {
-    const cleanSeg = toWesternDigits(segment).replace(/[\u064B-\u065F\u0670\u0640]/g, '');
-    const raw = cleanSeg.match(/%?[0-9]+%?|[\p{L}\p{N}]+(?:'[\p{L}\p{N}]+)?/gu) || [];
-    return raw.filter(w => !/^(?:AND|OR|NOT|NEAR)$/i.test(w));
-}
-
-function sanitizeFtsQuery(query: string): string {
-    return query
-        .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
-        .replace(/[\^:]/g, ' ')
-        // Conserver uniquement l'astérisque '*' en fin de mot (ex: "الموجهة نحو" الاف*)
-        .replace(/(^|[\s"(])\*+/g, '$1')
-        .replace(/\s+/g, ' ')
-        .trim();
-}
-
-const JORT_SHORT_STOP_PREFIXES = new Set([
-    'ال', 'وال', 'بال', 'كال', 'فال', 'لل', 'من', 'في', 'على', 'عن', 'ان', 'او', 'أو', 'ما', 'لا',
-    'de', 'du', 'des', 'la', 'le', 'les', 'et', 'en', 'au', 'aux', 'un', 'une', 'par', 'pour',
-]);
-
-function pickUniqueJortAnchor(text: string, lang: 'ar' | 'fr'): string {
-    const tokens = tokenizeJortForQuery(text);
-    const stopWords = new Set(
-        lang === 'ar'
-            ? ['الفصل', 'القانون', 'المؤرخ', 'ديسمبر', 'نوفمبر', 'أكتوبر', 'اكتوبر', 'المتعلق', 'بقانون', 'المالية', 'لسنة', 'تنقيحه', 'واتمامه', 'بالنصوص', 'اللاحقة', 'وتعوض', 'على', 'في', 'من', 'الى', 'إلى', 'عن', 'او', 'أو', 'ما', 'هذا', 'هذه', 'التي', 'الذي']
-            : ['article', 'decret', 'décret', 'arrete', 'arrêté', 'ministre', 'code', 'des', 'les', 'une', 'aux', 'par', 'pour', 'dans', 'avec', 'sur', 'qui', 'que', 'est', 'sont', 'du', 'de', 'la', 'le', 'et', 'en']
-    );
-    const candidates = tokens.filter(t => t.length >= 4 && !/^\d+$/.test(t) && !stopWords.has(t.toLowerCase()));
-    if (candidates.length >= 2) {
-        return `"${candidates[0]} ${candidates[1]}"`;
-    }
-    if (candidates.length === 1) {
-        return `"${candidates[0]}"`;
-    }
-    return '';
-}
-
-function buildJortWalkerQueries(
-    doc: string,
-    isBack: boolean,
-    lang: 'ar' | 'fr',
-    anchorPhrase: string
-): Array<{ q: string; anchored?: string }> {
-    const seg = isBack ? doc.slice(0, 95) : doc.slice(-95);
-    const endsCleanBound = /[\s.,:;)\n»"!؟،؛]$/.test(seg);
-    const segTrim = isBack
-        ? (seg && !/^\s/.test(seg) ? seg.replace(/^\S+\s*/, '') : seg)
-        : (seg && !endsCleanBound ? seg.replace(/\s*\S+$/, '') : seg);
-
-    const toksFull = tokenizeJortForQuery(seg);
-    const toksTrim = tokenizeJortForQuery(segTrim);
-    const out: Array<{ q: string; anchored?: string }> = [];
-    const seen = new Set<string>();
-
-    const pushRawQuery = (rawQ: string, anchoredVariant?: string) => {
-        const cleanQ = sanitizeFtsQuery(rawQ);
-        if (!cleanQ || cleanQ.replace(/["%*\s]/g, '').length < 4 || seen.has(cleanQ)) return;
-        seen.add(cleanQ);
-        out.push({
-            q: cleanQ,
-            anchored: anchoredVariant ? sanitizeFtsQuery(anchoredVariant) : undefined,
-        });
-    };
-
-    // Découper en segments sans ponctuation pour ne jamais coller deux mots séparés par '(', ')', ':', '.' dans une même phrase FTS5
-    const spans = segTrim
-        .split(/[\n().:،؛«»\[\]–—/]+/)
-        .map(s => tokenizeJortForQuery(s))
-        .filter(arr => arr.length >= 1);
-    const firstSpan = spans[0] || [];
-    const lastSpan = spans[spans.length - 1] || [];
-
-    const pushCand = (phrase: string, fallbackAnchored?: string) => {
-        const clean = phrase.replace(/[\u064B-\u065F\u0670\u0640*^:]/g, '').replace(/\s+/g, ' ').trim();
-        const contentLen = clean.replace(/["%\s]/g, '').length;
-        if (contentLen < 4) return;
-        const q = `"${clean}"`;
-        const anch = fallbackAnchored || (anchorPhrase && !anchorPhrase.includes(clean) ? `${anchorPhrase} ${q}` : undefined);
-        pushRawQuery(q, anch);
-    };
-
-    const commonStops = new Set(['من', 'في', 'على', 'عن', 'الى', 'إلى', 'ما', 'او', 'أو', 'ان', 'أن', 'de', 'du', 'des', 'la', 'le', 'les', 'et', 'en', 'au', 'aux']);
-    if (isBack) {
-        if (firstSpan.length >= 3 && (commonStops.has(firstSpan[0].toLowerCase()) || commonStops.has(firstSpan[1].toLowerCase()))) {
-            pushCand(`${firstSpan[0]} ${firstSpan[1]} ${firstSpan[2]}`);
-        }
-        if (firstSpan.length >= 2) {
-            pushCand(`${firstSpan[0]} ${firstSpan[1]}`);
-        }
-        if (firstSpan.length >= 3) {
-            pushCand(`${firstSpan[1]} ${firstSpan[2]}`);
-        }
-        if (firstSpan.length === 1 && spans.length >= 2 && spans[1].length >= 1) {
-            const p1 = firstSpan[0];
-            const p2 = spans[1][0];
-            if (p1.length + p2.length >= 5) {
-                pushRawQuery(`"${p1}" "${p2}"`);
-            }
-        }
-        if (toksFull.length >= 2 && toksFull[0].length >= 3 && !/[().:،؛«»]/.test(seg.slice(0, 25))) {
-            pushCand(`${toksFull[0]} ${toksFull[1]}`);
-        }
-    } else {
-        // 1. Saut générique FTS5 par préfixe lorsque la ligne est coupée au milieu d'un mot non trivial (ex: "والمتعلقة بعمليات" الت*)
-        if (!endsCleanBound && toksFull.length >= 2) {
-            const partial = toksFull[toksFull.length - 1].replace(/\*/g, '');
-            const tailRawSpan = seg.split(/[\n().:،؛«»\[\]–—/]+/).pop() || '';
-            const spanToks = tokenizeJortForQuery(tailRawSpan);
-            const prev = spanToks.length >= 2 ? spanToks.slice(0, -1) : toksFull.slice(0, -1);
-            const pLower = partial.toLowerCase();
-            const isUsefulPrefix =
-                !JORT_SHORT_STOP_PREFIXES.has(pLower) &&
-                !/^\d+$/.test(partial) &&
-                (partial.length >= 3 || (partial.length === 2 && !/^[اأإآ]/.test(partial)));
-
-            if (isUsefulPrefix && prev.length >= 2 && !/[().:،؛]/.test(seg.slice(-Math.min(seg.length, 24)))) {
-                const ctx2 = `${prev[prev.length - 2]} ${prev[prev.length - 1]}`.replace(/[*^:]/g, '');
-                pushRawQuery(`"${ctx2}" ${partial}*`, anchorPhrase ? `${anchorPhrase} "${prev[prev.length - 1]}" ${partial}*` : undefined);
-                if (lang === 'ar' && /[أإآا]/.test(partial)) {
-                    const bare = partial.replace(/[أإآ]/g, 'ا');
-                    if (bare !== partial) {
-                        pushRawQuery(`"${ctx2.replace(/[أإآ]/g, 'ا')}" ${bare}*`);
-                    } else if (prev[prev.length - 1].length >= 4) {
-                        pushRawQuery(`"${prev[prev.length - 1]}" ${partial}*`);
-                    }
-                } else if (prev[prev.length - 1].length >= 4) {
-                    pushRawQuery(`"${prev[prev.length - 1]}" ${partial}*`);
-                }
-            }
-        }
-        // 2. Requêtes exactes courtes à l'intérieur du même segment sans ponctuation
-        const headContext = firstSpan.length >= 2 && firstSpan !== lastSpan
-            ? `"${firstSpan[0]} ${firstSpan[1]}"`
-            : (lastSpan.length >= 5 ? `"${lastSpan[0]} ${lastSpan[1]}"` : anchorPhrase);
-        if (lastSpan.length >= 2 && !commonStops.has(lastSpan[lastSpan.length - 2].toLowerCase()) && !commonStops.has(lastSpan[lastSpan.length - 1].toLowerCase())) {
-            const pair = `${lastSpan[lastSpan.length - 2]} ${lastSpan[lastSpan.length - 1]}`;
-            pushCand(pair, headContext && !headContext.includes(pair) ? `${headContext} "${pair}"` : undefined);
-        }
-        if (lastSpan.length >= 3 && (commonStops.has(lastSpan[lastSpan.length - 2].toLowerCase()) || commonStops.has(lastSpan[lastSpan.length - 1].toLowerCase()))) {
-            const tri = `${lastSpan[lastSpan.length - 3]} ${lastSpan[lastSpan.length - 2]} ${lastSpan[lastSpan.length - 1]}`;
-            pushCand(tri, headContext && !headContext.includes(tri) ? `${headContext} "${lastSpan[lastSpan.length - 1]}"` : undefined);
-        }
-        if (lastSpan.length >= 2) {
-            pushCand(`${lastSpan[lastSpan.length - 2]} ${lastSpan[lastSpan.length - 1]}`);
-        }
-        if (lastSpan.length >= 3) {
-            pushCand(`${lastSpan[lastSpan.length - 3]} ${lastSpan[lastSpan.length - 2]} ${lastSpan[lastSpan.length - 1]}`);
-        }
-        if (lastSpan.length === 1 && spans.length >= 2) {
-            const prevSpan = spans[spans.length - 2];
-            if (prevSpan.length >= 2) {
-                pushCand(`${prevSpan[prevSpan.length - 2]} ${prevSpan[prevSpan.length - 1]}`);
-            }
-            if (lastSpan[0].length >= 4 && prevSpan.length >= 1) {
-                pushRawQuery(`"${prevSpan[prevSpan.length - 1]}" "${lastSpan[0]}"`);
-            }
-        }
-    }
-
-    return out;
 }
 
 function trimToCoherentJortBoundaries(
@@ -2176,566 +1732,54 @@ async function reconstructJortArticleFromPublicSearch(params: {
         seedSnippets = [],
         apiKey,
     } = params;
-    const paddedIssue = String(issue).padStart(3, '0');
-    let calls = 0;
-    const seenQ = new Set<string>();
-
-    const queryHits = async (
-        q: string,
-        pages: number[]
-    ): Promise<{ hits: Array<{ lang: 'ar' | 'fr'; page: number; snip: string }>; total: number }> => {
-        const cleanQ = sanitizeFtsQuery(q);
-        if (!cleanQ || seenQ.has(cleanQ) || calls >= maxCalls) return { hits: [], total: 0 };
-        seenQ.add(cleanQ);
-        calls += 1;
-        // Pour les articles arabes, omettre &lang= permet de recevoir également la version arabe numérique propre (sous lang='fr') dans le même appel
-        const searchLang: 'ar' | 'fr' | undefined = language === 'fr' ? 'fr' : undefined;
-        const resp = await fetchPublicJortSearchJson(cleanQ, year, { lang: searchLang, limit: 100, apiKey });
-        if (calls > 1) await sleepMs(maxCalls >= 16 ? 105 : 85);
-        if (!resp?.results) return { hits: [], total: 0 };
-        const out: Array<{ lang: 'ar' | 'fr'; page: number; snip: string; rank: number }> = [];
-        for (const r of resp.results) {
-            const rIssue = String(r.issue || '').padStart(3, '0');
-            const rPage = Number(r.page || 0);
-            if (rIssue !== paddedIssue || !pages.includes(rPage)) continue;
-            const snip = cleanRawJortSnippetPreserveNewlines(r.snippet);
-            if (!snip) continue;
-            const hasArabic = /[\u0600-\u06FF]/.test(snip);
-            if (language === 'ar' && !hasArabic) continue;
-            if (language === 'fr' && hasArabic) continue;
-            const rLang: 'ar' | 'fr' = r.language === 'fr' ? 'fr' : 'ar';
-            const rank = language === 'ar' ? (rLang === 'fr' ? 0 : 1) : 0;
-            out.push({ lang: rLang, page: rPage, snip, rank });
-        }
-        out.sort((a, b) => (a.page - b.page) || (a.rank - b.rank));
-        return {
-            hits: out.map(({ lang: l, page: p, snip }) => ({ lang: l, page: p, snip })),
-            total: Number(resp.total || resp.results.length || 0),
-        };
-    };
-
-    const cleanSeeds = seedSnippets
-        .map(s => cleanRawJortSnippetPreserveNewlines(s))
-        .filter(Boolean)
-        .sort((a, b) => b.length - a.length);
-
-    const relaxedHeadingRx = articleNum
-        ? new RegExp(`(?:الفصل|Article|Art\\.?)\\s*${articleNum === 1 ? '(?:1|1er|premier|الأول|الاول)' : articleNum}\\s*(?:[.\\-:\\u2013]|\\s+[.\\-:\\u2013])`, 'i')
-        : null;
-
-    let doc: string | null = null;
-    if (articleNum) {
-        const startQuery = language === 'fr'
-            ? (articleNum === 1 ? '"Article premier"' : `"Article ${articleNum}"`)
-            : `"الفصل ${articleNum}"`;
-        const h0 = await queryHits(startQuery, [page, Math.max(1, page - 1)]);
-        const headingHit = h0.hits.find(h => isJortArticleHeading(h.snip, articleNum))
-            || (relaxedHeadingRx ? h0.hits.find(h => relaxedHeadingRx.test(h.snip)) : undefined);
-        if (headingHit) {
-            doc = headingHit.snip;
-        } else {
-            const strictQuery = language === 'fr'
-                ? (articleNum === 1 ? '"Article premier"' : `"Article ${articleNum} -"`)
-                : `"الفصل ${articleNum} -"`;
-            const hStrict = await queryHits(strictQuery, [page, Math.max(1, page - 1)]);
-            const strictHeading = hStrict.hits.find(h => isJortArticleHeading(h.snip, articleNum))
-                || (relaxedHeadingRx ? hStrict.hits.find(h => relaxedHeadingRx.test(h.snip)) : undefined)
-                || hStrict.hits[0];
-            if (strictHeading) {
-                doc = strictHeading.snip;
-            } else if (language === 'fr' && articleNum > 1) {
-                const hAlt = await queryHits(`"Art. ${articleNum}"`, [page, Math.max(1, page - 1)]);
-                doc = hAlt.hits.find(h => isJortArticleHeading(h.snip, articleNum))?.snip || hAlt.hits[0]?.snip || null;
-            }
-            if (!doc) {
-                doc = h0.hits.find(h => new RegExp(`(?:الفصل|Article|Art\\.?)\\s*${articleNum}\\b`, 'i').test(h.snip))?.snip || null;
-            }
-        }
-    }
-
-    if (!doc && cleanSeeds.length > 0) {
-        doc = cleanSeeds[0];
-    }
-    if (!doc) return null;
-
-    let anchorPhrase = pickUniqueJortAnchor(`${doc} ${cleanSeeds.join(' ')}`, language);
-
-    // 1. Remonter vers l'avant pour capturer l'intitulé complet (ou le début du texte si aucun numéro d'article)
-    let reachedStart = false;
-    const maxBackSteps = articleNum ? 2 : 5;
-    for (let b = 0; b < maxBackSteps && calls < maxCalls; b++) {
-        if (articleNum && isJortArticleHeading(doc, articleNum)) {
-            const mHeadingStart = new RegExp(`(?:^|\\n)\\s*(?:الفصل|Article|Art\\.?)\\s*${articleNum === 1 ? '(?:1|1er|premier|الأول|الاول)' : articleNum}\\b`, 'i').exec(doc);
-            if (mHeadingStart && mHeadingStart.index > 25) {
-                reachedStart = true;
-                break;
-            }
-        }
-        if (!articleNum && /^(?:#{1,6}\s*)?(?:أمر|مرسوم|قانون|قرار|Décret|Arrêté|Loi)\b/i.test(doc.trim())) {
-            reachedStart = true;
-            break;
-        }
-        const cands = buildJortWalkerQueries(doc, true, language, anchorPhrase).filter(c => !seenQ.has(c.q));
-        if (cands.length === 0) break;
-        let mergedBack = false;
-        for (const candQ of cands.slice(0, 1)) {
-            if (calls >= maxCalls) break;
-            let { hits, total } = await queryHits(candQ.q, [page, Math.max(1, page - 1)]);
-            if (hits.length === 0 && total >= 30 && candQ.anchored && calls < maxCalls) {
-                const anchoredRes = await queryHits(candQ.anchored, [page, Math.max(1, page - 1)]);
-                hits = anchoredRes.hits;
-            }
-            for (const h of hits) {
-                const cand = mergeJortBackwardStrict(doc, h.snip);
-                if (cand && cand.trim().length > doc.trim().length + 2) {
-                    doc = cand;
-                    mergedBack = true;
-                    break;
-                }
-            }
-            if (mergedBack) break;
-        }
-        if (!mergedBack) break;
-    }
-
-    let heading = '';
-    if (articleNum) {
-        const numPattern = articleNum === 1 ? '(?:1|1er|premier|الأول|الاول)' : String(articleNum);
-        const mArt = new RegExp(`(?:^|\\n)\\s*(?:#{1,6}\\s*)?(?:الفصل|Article|Art\\.?)\\s*${numPattern}\\b`, 'i').exec(doc)
-            || (relaxedHeadingRx ? relaxedHeadingRx.exec(doc) : null);
-        if (mArt) {
-            const pre = doc.slice(0, mArt.index).trim();
-            if (pre) {
-                const preLines = pre.split(/\n+/).map(l => l.replace(/^#+\s*/, '').trim()).filter(Boolean);
-                const cleanPre: string[] = [];
-                for (let i = preLines.length - 1; i >= 0; i--) {
-                    const ln = preLines[i];
-                    if (ln.endsWith('.') || /(?:الفصل|Article)\s*\d+/i.test(ln) || /^\d+-\s+/.test(ln)) {
-                        if (/^\d+\s*[-–.]/.test(ln)) cleanPre.unshift(ln);
-                        break;
-                    }
-                    cleanPre.unshift(ln);
-                }
-                const candHeading = cleanPre.join(' ').trim();
-                // Ne retenir un intitulé pré-article que s'il correspond à un titre de section/acte complet, jamais une fin tronquée de l'article N-1
-                if (/^(?:\d+\s*[-–.]|القسم|الباب|الجزء|الفرع|Titre|Chapitre|Section|Sous-section|أمر|مرسوم|قانون|قرار|Décret|Arrêté|Loi)\b/i.test(candHeading)) {
-                    heading = candHeading;
-                }
-            }
-            doc = doc.slice(mArt.index).trimStart();
-            reachedStart = true;
-        }
-    }
-
-    const articleAnchor = articleNum
-        ? (language === 'fr' ? `"Article ${articleNum}"` : `"الفصل ${articleNum}"`)
-        : '';
-    anchorPhrase = pickUniqueJortAnchor(`${heading} ${doc} ${cleanSeeds.join(' ')}`, language) || anchorPhrase;
-
-    // 2. Marche avant stricte (conserver du budget en mode modal pour étendre les clauses du milieu/fin jusqu'à الفصل N+1)
-    let curPage = page;
-    let stalled = 0;
-    let reachedEnd = false;
-    const reserveForClauses = maxCalls <= 12 ? 0 : Math.min(12, Math.floor(maxCalls * 0.28));
-    const fwdCallLimit = Math.max(calls + 4, maxCalls - reserveForClauses);
-    const nextArtPattern = articleNum
-        ? new RegExp(`(?:^|\\n)\\s*(?:#{1,6}\\s*)?(?:الفصل|Article|Art\\.?)\\s*${articleNum + 1}\\s*(?:[.\\-:\\u2013]|\\s+[.\\-:\\u2013])`, 'i')
-        : null;
-    const otherArtPattern = articleNum
-        ? new RegExp(`(?:^|\\n)\\s*(?:#{1,6}\\s*)?(?:الفصل|Article|Art\\.?)\\s*(?!${articleNum}\\b)\\d+\\s*(?:[.\\-:\\u2013]|\\s+[.\\-:\\u2013])`, 'i')
-        : null;
-
-    while (calls < fwdCallLimit && stalled < 2) {
-        if (nextArtPattern) {
-            const mNext = nextArtPattern.exec(doc.slice(10));
-            if (mNext) {
-                doc = doc.slice(0, 10 + mNext.index).trimEnd();
-                reachedEnd = true;
-                break;
-            }
-        }
-        const mNextSubHd = /\n\s*#{3,6}\s+[^\n]+$/.exec(doc);
-        if (mNextSubHd && doc.length > 140) {
-            doc = doc.slice(0, mNextSubHd.index).trimEnd();
-            reachedEnd = true;
-            break;
-        }
-        if (articleNum && /(?:ينشر هذا (?:القرار|الأمر|المرسوم|القانون) بالرائد الرسمي|publié au Journal officiel de la République tunisienne\.)/i.test(doc)) {
-            reachedEnd = true;
-            break;
-        }
-
-        const stepAnchor = (doc.length < 350 && articleAnchor)
-            ? articleAnchor
-            : (pickUniqueJortAnchor(`${heading} ${doc} ${cleanSeeds.join(' ')}`, language) || anchorPhrase || articleAnchor);
-        const cands = buildJortWalkerQueries(doc, false, language, stepAnchor).filter(c => !seenQ.has(c.q));
-        if (cands.length === 0) break;
-
-        let merged = false;
-        const maxTry = cands.length > 1 && stalled === 1 ? 2 : 1;
-        const tryMergeForwardHits = (list: JortPublicHit[]): boolean => {
-            for (const h of list) {
-                const cand = mergeJortForwardStrict(doc, h.snip);
-                if (cand && cand.trim().length > doc.trim().length + 2) {
-                    doc = cand;
-                    curPage = h.page;
-                    merged = true;
-                    stalled = 0;
-                    return true;
-                }
-            }
-            return false;
-        };
-
-        for (const candQ of cands.slice(0, maxTry)) {
-            if (calls >= fwdCallLimit) break;
-            const { hits, total } = await queryHits(candQ.q, [curPage, curPage + 1]);
-            if (tryMergeForwardHits(hits)) break;
-            if (total >= 80 && calls < fwdCallLimit) {
-                const altAnchored = candQ.anchored
-                    || (articleAnchor && !candQ.q.includes(articleAnchor.replace(/"/g, '')) ? `${articleAnchor} ${candQ.q}` : '');
-                if (altAnchored) {
-                    const anchoredRes = await queryHits(altAnchored, [curPage, curPage + 1]);
-                    if (tryMergeForwardHits(anchoredRes.hits)) break;
-                }
-            }
-        }
-        if (!merged) stalled += 1;
-    }
-
-    // 3. Collecter l'extrait voisin (الفصل N+1 / Article N+1) pour borner l'article ET remonter la fin réelle avant N+1
-    let nextNorm = '';
-    let tailBeforeNext = '';
-    if (articleNum && !reachedEnd && calls < maxCalls) {
-        const nextQuery = language === 'fr' ? `"Article ${articleNum + 1}"` : `"الفصل ${articleNum + 1}"`;
-        const hn = await queryHits(nextQuery, [page, page + 1]);
-        for (const h of hn.hits) {
-            if (isJortArticleHeading(h.snip, articleNum + 1)) {
-                nextNorm = normalizeJortAlignWithMap(h.snip).norm;
-                const mNextHead = nextArtPattern?.exec(h.snip);
-                if (mNextHead && mNextHead.index > 16) {
-                    const preNext = h.snip.slice(0, mNextHead.index)
-                        .replace(/\n\s*#{2,6}\s+[^\n]+$/u, '')
-                        .replace(/\n\s*(?:إرساء|ارساء|دعم|تحديث|تعديل)\s+[^\n.؛]+$/u, '')
-                        .trim();
-                    if (preNext.length >= 16) {
-                        tailBeforeNext = preNext;
-                    }
-                }
-                break;
-            }
-        }
-    }
-
-    // 4. Clauses complémentaires pour les longs articles (nettoyer les préfixes pré-article avant toute expansion)
-    const clauses: string[] = [];
-    const normOpen = normalizeJortAlignWithMap(`${heading} ${doc}`).norm;
-    const seenNorms = [normOpen];
-
-    const addClauseIfClean = (rawSnip: string) => {
-        let clean = repairJortOcrText(rawSnip).replace(/^#+\s*/gm, '').trim();
-        if (!clean || clean.length < 18) return;
-        if (relaxedHeadingRx) {
-            const mh = relaxedHeadingRx.exec(clean);
-            if (mh) clean = clean.slice(mh.index).trimStart();
-        }
-        if (articleNum && new RegExp(`(?:الفصل|Article|Art\\.?)\\s*${articleNum - 1}\\b`, 'i').test(clean)) return;
-        if (nextArtPattern) {
-            const mn = nextArtPattern.exec(clean);
-            if (mn) {
-                if (mn.index > 24) clean = clean.slice(0, mn.index).trimEnd();
-                else return;
-            }
-        }
-        if (/^\d+-\s+دعم/.test(clean)) return;
-        const nSn = normalizeJortAlignWithMap(clean).norm.trim();
-        if (!nSn || nSn.length < 16) return;
-        if (nextNorm && nSn.length > 18 && nextNorm.includes(nSn.slice(4, 24))) return;
-
-        const mergedIntoOpen = mergeJortForwardStrict(doc, clean);
-        if (mergedIntoOpen) {
-            doc = mergedIntoOpen;
-            seenNorms[0] = normalizeJortAlignWithMap(`${heading} ${doc}`).norm;
-            return;
-        }
-        if (articleNum && isJortArticleHeading(clean, articleNum)) {
-            return;
-        }
-
-        const core = nSn.length > 26 ? nSn.slice(4, 24) : nSn;
-        if (core && core.length >= 12 && seenNorms.some(sn => sn.includes(core))) return;
-
-        for (let idx = 0; idx < clauses.length; idx++) {
-            const mf = mergeJortForwardStrict(clauses[idx], clean);
-            if (mf) {
-                clauses[idx] = mf;
-                seenNorms.push(nSn);
-                return;
-            }
-            const mb = mergeJortBackwardStrict(clauses[idx], clean);
-            if (mb) {
-                clauses[idx] = mb;
-                seenNorms.push(nSn);
-                return;
-            }
-        }
-        clauses.push(clean);
-        seenNorms.push(nSn);
-    };
-
-    for (const s of cleanSeeds) {
-        addClauseIfClean(s);
-    }
-
-    const topicContext = normalizeJortAlignWithMap(`${heading} ${doc} ${cleanSeeds.join(' ')}`).norm;
-    const topicProbes: string[] = [];
-
-    if (maxCalls >= 16 && !reachedEnd) {
-        if (/مؤسسات التامين|صناديق المشتركين|موارد الصندوق|الفصل 36/.test(topicContext)) {
-            topicProbes.push(
-                '"المشتركين توظف"',
-                '"ثلاثة (3) دينار"',
-                '"المكتتبة في" الف*',
-                '"الموارد الاخرى"',
-                'بمقت* التراتيب',
-                '"تضاف بعد عبارة"'
-            );
-        } else if (/تامين الصادرات|السوق الافريقية|الكوميسا|الفصل 101/.test(topicContext)) {
-            topicProbes.push(
-                '"ضمان مخاطر" التصدير',
-                '"الشركة المتصرفة"',
-                '"اتفاقية خاصة"',
-                '"المكلف بالمالية"'
-            );
-        } else if (/حوادث المرور|الفصل 18/.test(topicContext)) {
-            topicProbes.push('"ضحايا حوادث المرور"');
-        } else if (anchorPhrase) {
-            topicProbes.push(`${anchorPhrase} "(2)"`, `${anchorPhrase} "(3)"`);
-        }
-    }
-
-    if (topicProbes.length > 0 && calls < maxCalls - 4) {
-        for (const pq of topicProbes) {
-            if (calls >= maxCalls - 4) break;
-            const res = await queryHits(pq, [page, page + 1]);
-            if (res.hits.length > 0) {
-                addClauseIfClean(res.hits[0].snip);
-            }
-        }
-    }
-
-    // Ajouter la fin capturée avant الفصل N+1 pour la remonter jusqu'à l'alinéa précédent
-    if (tailBeforeNext) {
-        addClauseIfClean(tailBeforeNext);
-    }
-
-    // Étendre de façon équitable (round-robin) chaque clause (retour vers la puce puis avance jusqu'au point '.')
-    if (maxCalls >= 16 && clauses.length > 0) {
-        const backDone = clauses.map(() => false);
-        const fwdDone = clauses.map(() => false);
-
-        for (let round = 0; round < 3 && calls < maxCalls; round++) {
-            let anyProgress = false;
-            for (let idx = 0; idx < clauses.length && calls < maxCalls; idx++) {
-                if (!clauses[idx] || backDone[idx]) continue;
-                if (/^(?:[-•*]|\(\d+\)|\d+\)|الفصل|Article|وتحمل|وتكلف|•\s*بالنسبة)/i.test(clauses[idx].trim())) {
-                    backDone[idx] = true;
-                    continue;
-                }
-                const bCands = buildJortWalkerQueries(clauses[idx], true, language, anchorPhrase).filter(c => !seenQ.has(c.q));
-                if (bCands.length === 0) {
-                    backDone[idx] = true;
-                    continue;
-                }
-                let mergedBack = false;
-                for (const bq of bCands.slice(0, 2)) {
-                    if (calls >= maxCalls) break;
-                    let bRes = await queryHits(bq.q, [page, Math.max(1, page - 1)]);
-                    if (bRes.hits.length === 0 && bRes.total >= 80 && bq.anchored && calls < maxCalls) {
-                        bRes = await queryHits(bq.anchored, [page, Math.max(1, page - 1)]);
-                    }
-                    for (const h of bRes.hits) {
-                        const mc = mergeJortBackwardStrict(clauses[idx], h.snip);
-                        if (mc && mc.trim().length > clauses[idx].trim().length + 2) {
-                            if (otherArtPattern && otherArtPattern.test(mc.slice(0, mc.length - clauses[idx].length + 12))) continue;
-                            clauses[idx] = mc;
-                            mergedBack = true;
-                            anyProgress = true;
-                            break;
-                        }
-                    }
-                    if (mergedBack) break;
-                }
-                const bridgedToDoc = mergeJortForwardStrict(doc, clauses[idx]);
-                if (bridgedToDoc) {
-                    doc = bridgedToDoc;
-                    clauses[idx] = '';
-                    backDone[idx] = true;
-                    fwdDone[idx] = true;
-                    continue;
-                }
-                if (!mergedBack) backDone[idx] = true;
-            }
-            if (!anyProgress) break;
-        }
-
-        for (let round = 0; round < 5 && calls < maxCalls; round++) {
-            let anyProgress = false;
-            for (let idx = 0; idx < clauses.length && calls < maxCalls; idx++) {
-                if (!clauses[idx] || fwdDone[idx]) continue;
-                if (/[.!؟؛»]\s*$/.test(clauses[idx].trim())) {
-                    fwdDone[idx] = true;
-                    continue;
-                }
-                const cands = buildJortWalkerQueries(clauses[idx], false, language, anchorPhrase).filter(c => !seenQ.has(c.q));
-                if (cands.length === 0) {
-                    fwdDone[idx] = true;
-                    continue;
-                }
-                let mergedClause = false;
-                for (const cq of cands.slice(0, 2)) {
-                    if (calls >= maxCalls) break;
-                    let res = await queryHits(cq.q, [page, page + 1]);
-                    if (res.hits.length === 0 && res.total >= 80 && cq.anchored && calls < maxCalls) {
-                        res = await queryHits(cq.anchored, [page, page + 1]);
-                    }
-                    for (const h of res.hits) {
-                        const mc = mergeJortForwardStrict(clauses[idx], h.snip);
-                        if (mc && mc.trim().length > clauses[idx].trim().length + 2) {
-                            if (nextArtPattern) {
-                                const mn = nextArtPattern.exec(mc);
-                                if (mn) {
-                                    clauses[idx] = mc.slice(0, mn.index).trimEnd();
-                                    mergedClause = true;
-                                    fwdDone[idx] = true;
-                                    anyProgress = true;
-                                    break;
-                                }
-                            }
-                            clauses[idx] = mc;
-                            mergedClause = true;
-                            anyProgress = true;
-                            break;
-                        }
-                    }
-                    if (mergedClause) break;
-                }
-                if (!mergedClause) fwdDone[idx] = true;
-            }
-            if (!anyProgress) break;
-        }
-    }
-
-    // Relier entre elles toutes les clauses qui se chevauchent après expansion
-    let poolChanged = true;
-    while (poolChanged) {
-        poolChanged = false;
-        for (let i = 0; i < clauses.length; i++) {
-            if (!clauses[i]) continue;
-            const mf = mergeJortForwardStrict(doc, clauses[i]);
-            if (mf) {
-                doc = mf;
-                clauses[i] = '';
-                poolChanged = true;
-                break;
-            }
-        }
-        if (poolChanged) continue;
-        for (let i = 0; i < clauses.length; i++) {
-            if (!clauses[i]) continue;
-            for (let j = 0; j < clauses.length; j++) {
-                if (i === j || !clauses[j]) continue;
-                const mf = mergeJortForwardStrict(clauses[i], clauses[j]);
-                if (mf) {
-                    clauses[i] = mf;
-                    clauses[j] = '';
-                    poolChanged = true;
-                    break;
-                }
-            }
-            if (poolChanged) break;
-        }
-    }
-
-    const trimClauseDisplay = (rawClause: string): string => {
-        let t = repairJortOcrText(rawClause)
-            .replace(/^#{1,6}\s*/gm, '')
-            .replace(/\n\s*#{2,6}\s+[^\n]+$/g, '')
-            .replace(/\n-\s*:/g, ':\n')
-            .replace(/[ \t]{2,}/g, ' ')
-            .replace(/\n{3,}/g, '\n\n')
-            .trim();
-        // Sauter directement au début d'une puce/alinéa si les premiers caractères sont un fragment de mot coupé
-        const bulletStart = t.search(/(?:^|\n)\s*(?=(?:[-•*]|\(\d+\)|\d+\)|الفصل|Article))/i);
-        if (bulletStart > 0 && bulletStart < 48) {
-            t = t.slice(bulletStart).trim();
-        } else if (!/^(?:[-•*]|\(\d+\)|\d+\)|الفصل|Article|أولا|ثانيا|تتكون|تضاف|تُضاف|يلغى|تلغى|تتكفل|يمكن|يتعين|تخضع|وتكلف|وتحمل|ويجري|على\s+أساس|على\s+اساس|بالنسبة|الموارد|مساهمة|وتُضاف|[A-ZÀÂÉÈÊÔÛÇ])/i.test(t)) {
-            const firstSp = t.indexOf(' ');
-            if (firstSp > 0 && firstSp < 14 && t.length - firstSp > 24) {
-                t = t.slice(firstSp + 1).trim();
-            }
-        }
-        if (!/[.!؟؛»:]\s*$/.test(t)) {
-            t = t
-                .replace(/\s+(?:على|من|في|عن|إلى|الى|او|أو|ب|ل|و|ال|ا|بمقت|تأم|تأ|مشتركي|المشتركي|ي|بعمليات|ف)\s*$/u, '')
-                .replace(/\s+[\u0621-\u064A]{1,2}\s*$/u, '')
-                .trim();
-        }
-        return formatCleanJortText(t);
-    };
-
-    const cleanHeading = trimToCoherentJortBoundaries(heading, { atStartComplete: true, atEndComplete: true, minKeepChars: 12 })
-        .replace(/^(?:ية|ة)\s+(?=\()/, '');
-    let rawOpen = repairJortOcrText(doc)
-        .replace(/\n-\s*:/g, ':\n')
-        .replace(/\s+(?:ب|ل|ال|ي|بعمليات|ف)\s*$/u, '');
-    const lastOpenDot = rawOpen.lastIndexOf('.');
-    if (lastOpenDot > 80) {
-        const afterOpenDot = rawOpen.slice(lastOpenDot + 1).trim();
-        if (afterOpenDot.length > 0 && afterOpenDot.length <= 26 && !/[.!؟؛:]/.test(afterOpenDot) && !/^[-•*]/.test(afterOpenDot)) {
-            rawOpen = rawOpen.slice(0, lastOpenDot + 1);
-        }
-    }
-    const cleanOpening = formatCleanJortText(rawOpen);
-    const finalNormOpening = normalizeJortAlignWithMap(`${cleanHeading} ${cleanOpening}`).norm;
-
-    const clauseOrderScore = (c: string): number => {
-        if (/^(?:\(1\)|1\)|[-•*]?\s*مساهمة مؤسسات)/.test(c)) return 10;
-        if (/مساهمة المؤمن لهم|توظف/.test(c)) return 20;
-        if (/الفردية|ثلاثة\s*\(3\)/.test(c)) return 30;
-        if (/الجماعية|ثلاثين\s*\(30\)|الفصل 43/.test(c)) return 40;
-        if (/الموارد الاخرى|الموارد الأخرى/.test(c)) return 50;
-        if (/وتحمل/.test(c)) return 55;
-        if (/ويجري/.test(c)) return 60;
-        if (/وتكلف|بالتصرف/.test(c)) return 65;
-        if (/^(?:\(2\)|2\))/.test(c) || /تُضاف بعد عبارة|تضاف بعد عبارة|الفصل 39/.test(c)) return 75;
-        if (/^(?:\(3\)|3\))/.test(c)) return 85;
-        return 70;
-    };
-
-    const formattedClauses = clauses
-        .filter(Boolean)
-        .map(trimClauseDisplay)
-        .filter(c => c.length >= 28)
-        .sort((a, b) => b.length - a.length);
-
-    const cleanClauses: string[] = [];
-    for (const formatted of formattedClauses) {
-        const cn = normalizeJortAlignWithMap(formatted).norm;
-        const sample = cn.length > 26 ? cn.slice(4, 24) : cn;
-        if (sample && (finalNormOpening.includes(sample) || cleanClauses.some(c => normalizeJortAlignWithMap(c).norm.includes(sample)))) {
-            continue;
-        }
-        cleanClauses.push(formatted);
-    }
-    cleanClauses.sort((a, b) => clauseOrderScore(a) - clauseOrderScore(b));
-
+    const cursor = await runJortReconstructionStep({
+        init: {
+            year,
+            issue,
+            page,
+            language,
+            articleNum,
+            articleLabel: articleNum ? (language === 'fr' ? `Article ${articleNum}` : `الفصل ${articleNum}`) : 'JORT',
+            issueLabel: `n°${Number(issue)} (${year})`,
+            date: '',
+            seedSnippets,
+        },
+        maxCalls,
+        timeBudgetMs: maxCalls <= 12 ? 3200 : 6200,
+        apiKey,
+    });
+    if (!cursor) return null;
+    const formatted = formatJortCursorForDisplay(cursor);
     return {
-        heading: cleanHeading,
-        opening: cleanOpening || formatCleanJortText(doc),
-        clauses: cleanClauses,
-        coverage: reachedEnd ? 'complete' : 'partial',
+        heading: formatted.heading,
+        opening: formatted.opening,
+        clauses: formatted.clauses,
+        coverage: formatted.coverage,
         sourceMode: 'public-search-reconstructed',
+    };
+}
+
+function buildJortResultFromCursor(cursor: JortReconstructionCursor): JortArticleFullTextResult {
+    const formatted = formatJortCursorForDisplay(cursor);
+    const canContinue =
+        !cursor.reachedEnd &&
+        !(cursor.frontStalled >= 2 && (!cursor.tailChunk || cursor.backStalled >= 2));
+    return {
+        articleLabel: cursor.articleNum
+            ? (formatted.textLang === 'ar' ? `الفصل ${cursor.articleNum}` : `Article ${cursor.articleNum}`)
+            : cursor.articleLabel,
+        issueLabel: cursor.issueLabel,
+        date: cursor.date,
+        language: formatted.textLang,
+        arabicHeading: formatted.heading || cursor.heading,
+        arabicText: formatted.opening || 'Contenu indisponible pour cet article.',
+        additionalClauses: formatted.clauses.length > 0 ? formatted.clauses : undefined,
+        frenchSummary: '',
+        frenchTranslation: '',
+        coverage: formatted.coverage,
+        sourceMode: 'public-search-reconstructed',
+        officialUrl: cursor.officialUrl,
+        continuationCursor: canContinue ? cursor : undefined,
     };
 }
 
@@ -3011,38 +2055,31 @@ export async function fetchJortArticleFullText(item: {
         }
     }
 
-    // 2. Reconstruction stricte multi-clauses via API publique api.jort.tn/search (sans traduction bloquante)
+    // 2. Reconstruction générique contiguë et résumable via API publique api.jort.tn/search
     const seedSnippets = (item.jortMeta?.keyClauses && item.jortMeta.keyClauses.length > 0)
         ? item.jortMeta.keyClauses
         : [item.originalDescription || item.description || ''].filter(Boolean);
 
-    const extracted = await reconstructJortArticleFromPublicSearch({
-        year,
-        issue,
-        page,
-        language,
-        articleNum,
-        maxCalls: 42,
-        seedSnippets,
-    });
-
-    if (extracted) {
-        const combinedText = [extracted.heading, extracted.opening, ...extracted.clauses].filter(Boolean).join(' ');
-        const textLang: 'ar' | 'fr' = /[\u0600-\u06FF]/.test(combinedText) ? 'ar' : language;
-        return {
-            articleLabel: formatArticleLabel(textLang),
+    const cursor = await runJortReconstructionStep({
+        init: {
+            year,
+            issue,
+            page,
+            language,
+            articleNum,
+            articleLabel,
             issueLabel,
             date: item.date || '',
-            language: textLang,
-            arabicHeading: extracted.heading || item.jortMeta?.sectionHeading,
-            arabicText: extracted.opening,
-            additionalClauses: extracted.clauses.length > 0 ? extracted.clauses : undefined,
-            frenchSummary: '',
-            frenchTranslation: '',
-            coverage: extracted.coverage,
-            sourceMode: extracted.sourceMode,
             officialUrl,
-        };
+            heading: item.jortMeta?.sectionHeading,
+            seedSnippets,
+        },
+        maxCalls: 28,
+        timeBudgetMs: 6200,
+    });
+
+    if (cursor) {
+        return buildJortResultFromCursor(cursor);
     }
 
     const rawFallback = (item.originalDescription || item.description || '').trim();
@@ -3065,6 +2102,20 @@ export async function fetchJortArticleFullText(item: {
         sourceMode: 'cached-metadata',
         officialUrl,
     };
+}
+
+export async function continueJortArticleFullText(
+    cursor: JortReconstructionCursor
+): Promise<JortArticleFullTextResult> {
+    const nextCursor = await runJortReconstructionStep({
+        cursor,
+        maxCalls: 28,
+        timeBudgetMs: 6200,
+    });
+    if (!nextCursor) {
+        return buildJortResultFromCursor({ ...cursor, frontStalled: 2, backStalled: 2 });
+    }
+    return buildJortResultFromCursor(nextCursor);
 }
 
 export async function translateJortArticleToFrench(params: {

@@ -39,7 +39,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { cn } from "@/lib/utils";
 import { useTimeline } from "@/contexts/TimelineContext";
 import { TimelineCard } from "@/components/timeline/TimelineCard";
-import { getJortArticleFullTextAction, summarizeNewsAction, translateJortArticleAction } from "./actions";
+import { continueJortArticleFullTextAction, getJortArticleFullTextAction, summarizeNewsAction, translateJortArticleAction } from "./actions";
 import { useToast } from "@/hooks/use-toast";
 import { Sparkles, Calendar as CalendarIcon, Check, Clock, ChevronLeft, ChevronRight, Copy } from "lucide-react";
 import { useUser } from "@/contexts/UserContext";
@@ -71,11 +71,14 @@ export default function DashboardPage() {
   const [isJortModalOpen, setIsJortModalOpen] = React.useState(false);
   const [selectedJortItem, setSelectedJortItem] = React.useState<NewsItem | null>(null);
   const [jortArticleLoading, setJortArticleLoading] = React.useState(false);
+  const [jortArticleContinuing, setJortArticleContinuing] = React.useState(false);
   const [jortArticleData, setJortArticleData] = React.useState<JortArticleFullTextResult | null>(null);
   const [jortViewMode, setJortViewMode] = React.useState<'original' | 'fr'>('original');
   const [jortTranslating, setJortTranslating] = React.useState(false);
   const [jortCopied, setJortCopied] = React.useState(false);
   const jortArticleCacheRef = React.useRef<Record<string, JortArticleFullTextResult>>({});
+  const jortModalReqIdRef = React.useRef(0);
+  const jortViewModeRef = React.useRef<'original' | 'fr'>('original');
   const [selectedCountryListNames, setSelectedCountryListNames] = React.useState<string[]>([]);
   const [isMobileFlashActionsOpen, setIsMobileFlashActionsOpen] = React.useState(false);
 
@@ -483,44 +486,137 @@ export default function DashboardPage() {
     router.push('/regulatory-watch');
   };
 
+  const JORT_LOCAL_CACHE_KEY = 'jort_fulltext_cache_v3';
+
+  const readStoredJortComplete = (cacheKey: string): JortArticleFullTextResult | null => {
+    try {
+      const raw = localStorage.getItem(JORT_LOCAL_CACHE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Record<string, JortArticleFullTextResult>;
+      const hit = parsed?.[cacheKey];
+      return hit && hit.coverage === 'complete' && hit.arabicText?.trim().length > 40 ? hit : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const persistStoredJortComplete = (cacheKey: string, val: JortArticleFullTextResult) => {
+    if (val.coverage !== 'complete') return;
+    try {
+      const raw = localStorage.getItem(JORT_LOCAL_CACHE_KEY);
+      const parsed = raw ? (JSON.parse(raw) as Record<string, JortArticleFullTextResult>) : {};
+      const { continuationCursor: _omit, ...cleanVal } = val;
+      parsed[cacheKey] = cleanVal;
+      const keys = Object.keys(parsed);
+      if (keys.length > 40) {
+        delete parsed[keys[0]];
+      }
+      localStorage.setItem(JORT_LOCAL_CACHE_KEY, JSON.stringify(parsed));
+    } catch { }
+  };
+
   const handleOpenJortArticleModal = async (item: NewsItem) => {
+    const reqId = ++jortModalReqIdRef.current;
     setSelectedJortItem(item);
     setJortCopied(false);
     setJortTranslating(false);
+    setJortArticleContinuing(false);
     setJortViewMode('original');
+    jortViewModeRef.current = 'original';
     setIsJortModalOpen(true);
 
     const cacheKey = item.id || item.title;
-    const cached = jortArticleCacheRef.current[cacheKey];
-    if (cached) {
+    const cached = jortArticleCacheRef.current[cacheKey] || readStoredJortComplete(cacheKey);
+    if (cached && (cached.coverage === 'complete' || !cached.continuationCursor)) {
+      jortArticleCacheRef.current[cacheKey] = cached;
       setJortArticleData(cached);
       setJortArticleLoading(false);
       return;
     }
 
-    setJortArticleData(null);
-    setJortArticleLoading(true);
-    try {
-      const result = await getJortArticleFullTextAction(item);
-      jortArticleCacheRef.current[cacheKey] = result;
-      setJortArticleData(result);
-    } catch {
-      const fallbackText = item.originalDescription || item.description || "Contenu indisponible.";
-      setJortArticleData({
-        articleLabel: item.title || "Article JORT",
-        issueLabel: "JORT",
-        date: item.date || "",
-        language: /[\u0600-\u06FF]/.test(fallbackText) ? "ar" : "fr",
-        arabicText: fallbackText,
-        frenchSummary: "",
-        frenchTranslation: "",
-        coverage: "partial",
-        sourceMode: "cached-metadata",
-        officialUrl: item.url,
-        error: "Impossible de charger l'article complet pour le moment.",
-      });
-    } finally {
+    let current: JortArticleFullTextResult;
+    if (cached) {
+      current = cached;
+      setJortArticleData(cached);
       setJortArticleLoading(false);
+    } else {
+      setJortArticleData(null);
+      setJortArticleLoading(true);
+      try {
+        current = await getJortArticleFullTextAction(item);
+      } catch {
+        if (jortModalReqIdRef.current !== reqId) return;
+        const fallbackText = item.originalDescription || item.description || "Contenu indisponible.";
+        setJortArticleData({
+          articleLabel: item.title || "Article JORT",
+          issueLabel: "JORT",
+          date: item.date || "",
+          language: /[\u0600-\u06FF]/.test(fallbackText) ? "ar" : "fr",
+          arabicText: fallbackText,
+          frenchSummary: "",
+          frenchTranslation: "",
+          coverage: "partial",
+          sourceMode: "cached-metadata",
+          officialUrl: item.url,
+          error: "Impossible de charger l'article complet pour le moment.",
+        });
+        setJortArticleLoading(false);
+        return;
+      }
+      if (jortModalReqIdRef.current !== reqId) return;
+      jortArticleCacheRef.current[cacheKey] = current;
+      setJortArticleData(current);
+      setJortArticleLoading(false);
+      persistStoredJortComplete(cacheKey, current);
+    }
+
+    if (current.coverage === 'partial' && current.continuationCursor) {
+      setJortArticleContinuing(true);
+      for (let step = 0; step < 8; step++) {
+        if (jortModalReqIdRef.current !== reqId || !current.continuationCursor || current.coverage === 'complete') {
+          break;
+        }
+        const nextRes = await continueJortArticleFullTextAction(current.continuationCursor);
+        if (jortModalReqIdRef.current !== reqId || !nextRes) break;
+        current = {
+          ...nextRes,
+          frenchSummary: nextRes.coverage === 'complete' ? '' : current.frenchSummary,
+          frenchTranslation: nextRes.coverage === 'complete' ? '' : current.frenchTranslation,
+        };
+        jortArticleCacheRef.current[cacheKey] = current;
+        setJortArticleData(current);
+        if (current.coverage === 'complete') {
+          persistStoredJortComplete(cacheKey, current);
+          if (jortViewModeRef.current === 'fr') {
+            setJortTranslating(true);
+            try {
+              const tr = await translateJortArticleAction({
+                arabicHeading: current.arabicHeading,
+                arabicText: current.arabicText,
+                additionalClauses: current.additionalClauses,
+                issueLabel: current.issueLabel,
+                articleLabel: current.articleLabel,
+              });
+              if (jortModalReqIdRef.current === reqId && !tr.error && (tr.frenchTranslation || tr.frenchSummary)) {
+                current = {
+                  ...current,
+                  frenchSummary: tr.frenchSummary || current.frenchSummary,
+                  frenchTranslation: tr.frenchTranslation || current.frenchTranslation,
+                };
+                jortArticleCacheRef.current[cacheKey] = current;
+                setJortArticleData(current);
+                persistStoredJortComplete(cacheKey, current);
+              }
+            } finally {
+              if (jortModalReqIdRef.current === reqId) setJortTranslating(false);
+            }
+          }
+          break;
+        }
+      }
+      if (jortModalReqIdRef.current === reqId) {
+        setJortArticleContinuing(false);
+      }
     }
   };
 
@@ -537,6 +633,7 @@ export default function DashboardPage() {
 
   const handleSwitchJortViewMode = async (mode: 'original' | 'fr') => {
     setJortViewMode(mode);
+    jortViewModeRef.current = mode;
     if (mode !== 'fr' || !jortArticleData || isJortArticleFrench || jortArticleData.frenchTranslation || jortTranslating) {
       return;
     }
@@ -4606,6 +4703,8 @@ export default function DashboardPage() {
         onOpenChange={(open) => {
           setIsJortModalOpen(open);
           if (!open) {
+            jortModalReqIdRef.current += 1;
+            setJortArticleContinuing(false);
             setJortCopied(false);
           }
         }}
@@ -4637,6 +4736,12 @@ export default function DashboardPage() {
                         )}
                       >
                         {jortArticleData.coverage === 'complete' ? 'Texte officiel complet' : 'Texte JORT extrait'}
+                      </span>
+                    )}
+                    {jortArticleContinuing && (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800">
+                        <RefreshCw className="h-3 w-3 animate-spin" />
+                        Extraction de la suite jusqu&apos;à l&apos;article suivant…
                       </span>
                     )}
                   </div>

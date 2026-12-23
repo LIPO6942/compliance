@@ -1,7 +1,7 @@
 "use server";
 
-import { fetchJortArticleFullText, summarizeNewsFlow, translateJortArticleToFrench } from "@/ai/flows/news-flow";
-import { type JortArticleFullTextResult, type NewsItem } from "@/types/compliance";
+import { continueJortArticleFullText, fetchJortArticleFullText, summarizeNewsFlow, translateJortArticleToFrench } from "@/ai/flows/news-flow";
+import { type JortArticleFullTextResult, type JortReconstructionCursor, type NewsItem } from "@/types/compliance";
 
 export interface SummarizeNewsResult {
     summary?: string;
@@ -43,6 +43,17 @@ export async function getJortArticleFullTextAction(
             officialUrl: item.url,
             error: message,
         };
+    }
+}
+
+export async function continueJortArticleFullTextAction(
+    cursor: JortReconstructionCursor
+): Promise<JortArticleFullTextResult | null> {
+    try {
+        return await continueJortArticleFullText(cursor);
+    } catch (error) {
+        console.error("Error in continueJortArticleFullTextAction:", error);
+        return null;
     }
 }
 

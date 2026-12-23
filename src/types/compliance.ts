@@ -273,6 +273,35 @@ export interface JortArticleMeta {
   fullText?: string;
 }
 
+export interface JortReconstructionCursor {
+  year: number;
+  issue: string;
+  page: number;
+  actualPage: number;
+  tailPages: number[];
+  language: 'ar' | 'fr';
+  articleNum?: number;
+  articleLabel: string;
+  issueLabel: string;
+  date: string;
+  officialUrl?: string;
+  heading?: string;
+  doc: string;
+  tailChunk: string;
+  nextSubhdAnchor?: string;
+  reachedEnd: boolean;
+  frontStalled: number;
+  backStalled: number;
+  triedF: string[];
+  triedB: string[];
+  seenQ: string[];
+  totalCalls: number;
+  discoverState?: {
+    tailSig: string;
+    prefix: string;
+  };
+}
+
 export interface JortArticleFullTextResult {
   articleLabel: string;
   issueLabel: string;
@@ -287,6 +316,7 @@ export interface JortArticleFullTextResult {
   sourceMode: 'api-v1-full' | 'public-search-reconstructed' | 'cached-metadata';
   officialUrl?: string;
   error?: string;
+  continuationCursor?: JortReconstructionCursor;
 }
 
 export interface NewsSourceDiagnostic {
