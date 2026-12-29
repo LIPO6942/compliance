@@ -487,7 +487,7 @@ export default function DashboardPage() {
     router.push('/regulatory-watch');
   };
 
-  const JORT_LOCAL_CACHE_KEY = 'jort_fulltext_cache_v5';
+  const JORT_LOCAL_CACHE_KEY = 'jort_fulltext_cache_v6';
 
   const getJortSharedDocId = (item: NewsItem): string => {
     if (item.jortMeta) {
@@ -646,7 +646,7 @@ export default function DashboardPage() {
               consecutiveBrowserErrors = 0;
               if (nextCursor.rateLimited) {
                 consecutiveRateLimits += 1;
-                pauseMs = consecutiveRateLimits >= 2 ? 7500 : 5500;
+                pauseMs = consecutiveRateLimits >= 2 ? 5000 : 3200;
                 wasRateLimited = true;
               } else {
                 consecutiveRateLimits = 0;
@@ -678,7 +678,7 @@ export default function DashboardPage() {
             nextRes = srvRes;
             if (srvRes.continuationCursor?.rateLimited) {
               consecutiveRateLimits += 1;
-              pauseMs = consecutiveRateLimits >= 2 ? 7500 : 5500;
+              pauseMs = consecutiveRateLimits >= 2 ? 5000 : 3200;
               wasRateLimited = true;
             } else {
               consecutiveRateLimits = 0;
@@ -759,6 +759,28 @@ export default function DashboardPage() {
         setJortArticleContinuing(false);
       }
     }
+  };
+
+  const handleRestartJortArticle = async () => {
+    if (!selectedJortItem || jortArticleContinuing) return;
+    const cacheKey = selectedJortItem.id || selectedJortItem.title;
+    const sharedDocId = getJortSharedDocId(selectedJortItem);
+    delete jortArticleCacheRef.current[cacheKey];
+    try {
+      const raw = localStorage.getItem(JORT_LOCAL_CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, JortArticleFullTextResult>;
+        delete parsed[cacheKey];
+        localStorage.setItem(JORT_LOCAL_CACHE_KEY, JSON.stringify(parsed));
+      }
+    } catch { }
+    if (isFirebaseConfigured && db) {
+      try {
+        const { doc, deleteDoc } = await import("firebase/firestore");
+        await deleteDoc(doc(db, "news", sharedDocId));
+      } catch { }
+    }
+    await handleOpenJortArticleModal(selectedJortItem);
   };
 
   const handleResumeJortArticle = async () => {
@@ -5068,14 +5090,24 @@ export default function DashboardPage() {
                       </span>
                     )}
                     {!jortArticleContinuing && !jortArticleLoading && jortArticleData?.coverage === 'partial' && (
-                      <button
-                        type="button"
-                        onClick={() => void handleResumeJortArticle()}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-600 hover:bg-sky-700 text-white transition-colors"
-                      >
-                        <RefreshCw className="h-3 w-3" />
-                        Continuer l&apos;extraction
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleResumeJortArticle()}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-600 hover:bg-sky-700 text-white transition-colors"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          Continuer l&apos;extraction
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleRestartJortArticle()}
+                          title="Relancer une extraction neuve depuis le début (utile si une ancienne sauvegarde partielle est erronée)"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 dark:border-slate-600 transition-colors"
+                        >
+                          Recommencer
+                        </button>
+                      </>
                     )}
                   </div>
                   <DialogTitle dir="auto" className="text-base sm:text-lg font-black tracking-tight text-slate-900 dark:text-white leading-snug">

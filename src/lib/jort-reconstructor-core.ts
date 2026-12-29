@@ -45,6 +45,30 @@ const BOILERPLATE = new Set([
 
 const PUNCT_ALIGN = new Set([...'-\u2013\u2014.,:;()«»"\'/*#٭•،؛']);
 
+const GLOBAL_JORT_SEARCH_CACHE_TTL_MS = 15 * 60 * 1000;
+const GLOBAL_JORT_SEARCH_CACHE_MAX = 600;
+const globalJortSearchCache = new Map<string, { ts: number; hits: PublicHit[]; total: number; ok: boolean }>();
+let globalJortCooldownUntil = 0;
+
+function readGlobalSearchCache(key: string): { hits: PublicHit[]; total: number; ok: boolean } | undefined {
+    const entry = globalJortSearchCache.get(key);
+    if (!entry) return undefined;
+    if (Date.now() - entry.ts > GLOBAL_JORT_SEARCH_CACHE_TTL_MS) {
+        globalJortSearchCache.delete(key);
+        return undefined;
+    }
+    return { hits: entry.hits, total: entry.total, ok: entry.ok };
+}
+
+function writeGlobalSearchCache(key: string, val: { hits: PublicHit[]; total: number; ok: boolean }): void {
+    if (!val.ok) return;
+    if (globalJortSearchCache.size >= GLOBAL_JORT_SEARCH_CACHE_MAX) {
+        const firstKey = globalJortSearchCache.keys().next().value;
+        if (firstKey !== undefined) globalJortSearchCache.delete(firstKey);
+    }
+    globalJortSearchCache.set(key, { ts: Date.now(), hits: val.hits, total: val.total, ok: true });
+}
+
 function sleep(ms: number): Promise<void> {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
@@ -979,30 +1003,42 @@ export async function runJortReconstructionStep(params: {
         lg: 'fr' | undefined = lgApi,
         sort: 'newest' | 'relevance' = 'newest'
     ) => {
-        const uncached: Array<{ qc: string; ck: string }> = [];
+        const uncached: Array<{ qc: string; ck: string; gk: string }> = [];
         const queued = new Set<string>();
         for (const q of queries) {
             const qc = sanitizeJortFtsQuery(q);
             const ck = `${qc}||${lg || 'any'}||${pgs.join(',')}||${sort}`;
-            if (qc && !memCache.has(ck) && !queued.has(ck) && withinBudget() && (stepCalls + uncached.length) < stepMaxCalls) {
+            const gk = `${year}||${issue}||${isAr ? 'ar' : 'fr'}||${ck}`;
+            if (!qc) continue;
+            if (!memCache.has(ck)) {
+                const gHit = readGlobalSearchCache(gk);
+                if (gHit) memCache.set(ck, gHit);
+            }
+            if (!memCache.has(ck) && !queued.has(ck) && withinBudget() && (stepCalls + uncached.length) < stepMaxCalls) {
                 queued.add(ck);
-                uncached.push({ qc, ck });
+                uncached.push({ qc, ck, gk });
             }
         }
-        const batchConcurrency = 2;
+        const batchConcurrency = Date.now() < globalJortCooldownUntil ? 1 : 2;
+        const interBatchDelay = batchConcurrency === 1 ? 520 : 320;
         for (let i = 0; i < uncached.length && withinBudget(); i += batchConcurrency) {
             const slice = uncached.slice(i, i + batchConcurrency);
             stepCalls += slice.length;
             const settled = await Promise.all(
                 slice.map(async item => ({
                     ck: item.ck,
+                    gk: item.gk,
                     res: await searchPublicJortHits(item.qc, year, issue, pgs, lg, isAr, sort, params.apiKey),
                 }))
             );
             for (const s of settled) {
-                if (s.res.rateLimited) hitRateLimit = true;
+                if (s.res.rateLimited) {
+                    hitRateLimit = true;
+                    globalJortCooldownUntil = Date.now() + 20000;
+                }
                 if (s.res.ok) {
                     totalStepOk += 1;
+                    writeGlobalSearchCache(s.gk, { hits: s.res.hits, total: s.res.total, ok: true });
                 } else {
                     totalStepFailed += 1;
                     stepHadNetworkError = true;
@@ -1010,7 +1046,7 @@ export async function runJortReconstructionStep(params: {
                 memCache.set(s.ck, { hits: s.res.hits, total: s.res.total, ok: s.res.ok });
             }
             if (hitRateLimit) break;
-            if (i + batchConcurrency < uncached.length) await sleep(220);
+            if (i + batchConcurrency < uncached.length) await sleep(interBatchDelay);
         }
         return queries.map(q => {
             const qc = sanitizeJortFtsQuery(q);
@@ -1932,6 +1968,7 @@ export async function runJortReconstructionStep(params: {
             if (candidate.length < text.length + 35) return false;
             const added = candidate.slice(text.length);
             if (/[.!؟؛]\s*\n+\s*[-•*]/.test(added)) return false;
+            if (!specDivergesFromText(candidate)) return false;
             return Boolean(ctxW && text.indexOf(ctxW) >= Math.max(0, text.length - 300));
         };
 
@@ -2032,10 +2069,11 @@ export async function runJortReconstructionStep(params: {
             const mTerm = /^([\s\S]{4,140}?[.!؟؛])/.exec(sliceAfter);
             if (!mTerm) return null;
             const remSentence = mTerm[1];
-            // Never copy a substantive clause containing colons, numbers, percentages, or quotes from an earlier bullet/clause.
+            // Never copy a substantive clause containing colons, numbers, percentages, quotes, or currency/time units from an earlier bullet/clause.
             // Instead, probe for the diverging word right before ':' or '(' (e.g., "شخص طبيعي:" vs "شخص معنوي:", "physique :" vs "morale :")
             // while verifying left context matches the repeated prefix word-for-word.
-            if (/[:\d%«»"“”]/.test(remSentence)) {
+            const hasSubstantiveCtx = /[:\d%]|دينار|دنانير|مليم|شهر|شهرا|أشهر|يوم|يوما|عام|سنة|dinar|dinars|mois|jour|jours|an|ans/i.test(text.slice(-90));
+            if (hasSubstantiveCtx || /[:\d%«»"“”]/.test(remSentence)) {
                 const mDivEnd = /^([\s\S]{3,110}?)(?::|\s*\(\d)/.exec(remSentence);
                 if (mDivEnd && withinBudget()) {
                     const preDivRaw = mDivEnd[1];
@@ -2138,9 +2176,11 @@ export async function runJortReconstructionStep(params: {
                     const joined = `${baseJoin}${rawDropLen > 0 && !remSentence.startsWith(' ') ? ' ' : ''}${remSentence}`;
                     const mergedAfter = tryHitsMergeFwd(joined, [h], true);
                     if (mergedAfter && mergedAfter.length > joined.length + 2) {
-                        return mergedAfter;
+                        const nMergedAdd = normalizeJortAlign(mergedAfter.slice(joined.length)).norm.trim();
+                        if (nMergedAdd.length >= 8 && !nFullText.includes(nMergedAdd.slice(0, Math.min(20, nMergedAdd.length)))) {
+                            return mergedAfter;
+                        }
                     }
-                    return joined;
                 }
             }
             return null;
@@ -2195,10 +2235,41 @@ export async function runJortReconstructionStep(params: {
         }
         const uaMemoKey = `__ua:${tailSig}:${ctxW}:${w2}`;
         if (isRepeatedZone && idxStart === 0 && phaseStart === 'base' && ctxW && w2.length >= 4 && !triedF.has(uaMemoKey) && withinBudget()) {
-            const rUa = await runDiscBatch([`"${ctxW}" "${w2}"`], pages);
+            const uaQs = [`"${ctxW}" "${w2}"`];
+            // Also try the nearest 2-word anchor before ':' in the repeated tail (e.g. "مجلة التأمين" "دينار" -> skips 35-char alphabet scan!)
+            const mColonPre = /([^.!؟؛\n:]{8,80}):[^.!؟؛\n:]{2,55}$/.exec(text.slice(-140));
+            if (mColonPre) {
+                const cpToks = tokWords(mColonPre[1]).filter(w => w.length >= 3 && !STOPS.has(w));
+                if (cpToks.length >= 2) {
+                    const cpPair = `${cpToks[cpToks.length - 2]} ${cpToks[cpToks.length - 1]}`;
+                    const cpQ = sanitizeJortFtsQuery(`"${cpPair}" "${w2}"`);
+                    if (cpQ && !uaQs.includes(cpQ)) uaQs.unshift(cpQ);
+                }
+            }
+            const rUa = await runDiscBatch(uaQs, pages);
             for (const r of rUa) {
                 const cm = tryHitsMergeFwd(text, r.hits);
                 if (cm) { nextDiscoverState = undefined; return { text: cm, exhausted: false }; }
+                // Fast pre-seed: if snippet matched tail right before a single new letter, start directly at that letter instead of j=0!
+                const nW2 = normalizeJortAlign(w2).norm.trim();
+                for (const h of r.hits) {
+                    const { norm: nSn, startMap: smSn, endMap: emSn } = normalizeJortAlign(h.snip);
+                    const pi = nSn.indexOf(nW2);
+                    if (pi >= 0 && emSn.length > 0 && smSn.length > 0 && !hitContradictsTailLeft(text, [h], w2)) {
+                        const rawAft = h.snip.slice(emSn[Math.min(emSn.length - 1, pi + nW2.length - 1)]).trimStart();
+                        if (rawAft && !/^[.!؟؛,:()«»"“”\n]/.test(rawAft)) {
+                            const firstCh = rawAft[0];
+                            const targetAlpha = isAr ? AR_C1 : FR_CHARS;
+                            if (!curP && targetAlpha.includes(firstCh)) {
+                                curP = firstCh;
+                                idxStart = 0;
+                                phaseStart = 'base';
+                                saveDisc(curP, 0, 'base');
+                                break;
+                            }
+                        }
+                    }
+                }
             }
             if (rUa.every(r => r.ok) && !hitRateLimit && withinBudget()) triedF.add(uaMemoKey);
         }
