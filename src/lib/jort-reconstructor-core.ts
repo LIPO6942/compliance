@@ -865,7 +865,9 @@ async function searchPublicJortHits(
         try {
             const fetchInit: RequestInit = {
                 cache: 'no-store',
-                signal: AbortSignal.timeout(5500),
+                signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+                    ? AbortSignal.timeout(6500)
+                    : undefined,
             };
             if (!isBrowser) {
                 const headers: Record<string, string> = { ...JORT_RECON_SERVER_HEADERS };
@@ -873,17 +875,17 @@ async function searchPublicJortHits(
                 fetchInit.headers = headers;
             }
             const res = await fetch(url, fetchInit);
-            if (res.status === 429) {
+            if (res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) {
                 hit429 = true;
                 if (att === 0) {
-                    await sleep(isBrowser ? 900 : 650);
+                    await sleep(isBrowser ? 1100 : 750);
                     continue;
                 }
                 return { hits: [], total: 0, ok: false, rateLimited: true };
             }
             if (res.status >= 500) {
                 if (att === 0) {
-                    await sleep(500);
+                    await sleep(750);
                     continue;
                 }
                 return { hits: [], total: 0, ok: false };
@@ -933,6 +935,9 @@ export async function runJortReconstructionStep(params: {
     const stepMaxCalls = params.maxCalls ?? 20;
     const timeBudgetMs = params.timeBudgetMs ?? 5200;
     let stepCalls = 0;
+    let totalStepOk = 0;
+    let totalStepFailed = 0;
+    let stepHadNetworkError = false;
     let hitRateLimit = false;
 
     const withinBudget = () => !hitRateLimit && stepCalls < stepMaxCalls && (Date.now() - startedAt) < timeBudgetMs;
@@ -996,10 +1001,16 @@ export async function runJortReconstructionStep(params: {
             );
             for (const s of settled) {
                 if (s.res.rateLimited) hitRateLimit = true;
+                if (s.res.ok) {
+                    totalStepOk += 1;
+                } else {
+                    totalStepFailed += 1;
+                    stepHadNetworkError = true;
+                }
                 memCache.set(s.ck, { hits: s.res.hits, total: s.res.total, ok: s.res.ok });
             }
             if (hitRateLimit) break;
-            if (i + batchConcurrency < uncached.length) await sleep(165);
+            if (i + batchConcurrency < uncached.length) await sleep(220);
         }
         return queries.map(q => {
             const qc = sanitizeJortFtsQuery(q);
@@ -1770,7 +1781,11 @@ export async function runJortReconstructionStep(params: {
                     const afterF = afterP.slice(nFirst.length);
                     if (!afterF.includes(nDivW)) continue;
                     const body = snRaw.replace(/^\s*[-•*]\s*/, '');
-                    const joined = `${text.slice(0, text.length - tokAfterB.length)}${body}`;
+                    const hasLeadingBullet = /^\s*[-•*]/.test(snRaw) || /[-•*]/.test(mBE[1]);
+                    const preJoined = `${text.slice(0, text.length - mBE[0].length)}${mBE[1].replace(/[-•*]\s*$/, '')}`;
+                    const joined = hasLeadingBullet
+                        ? `${preJoined.trimEnd()}\n\n• ${body}`
+                        : `${text.slice(0, text.length - tokAfterB.length)}${body}`;
                     if (joined.trim().length > text.trim().length + 4) return joined;
                 }
             }
@@ -2909,7 +2924,7 @@ export async function runJortReconstructionStep(params: {
                     }
                 }
             }
-            if (withinBudget()) backStalled += 1;
+            if (withinBudget() && !stepHadNetworkError) backStalled += 1;
             return false;
         };
 
@@ -3165,7 +3180,7 @@ export async function runJortReconstructionStep(params: {
                 } else {
                     break;
                 }
-            } else if (!fOk && withinBudget()) {
+            } else if (!fOk && withinBudget() && !stepHadNetworkError) {
                 frontStalled += 1;
             }
         }
@@ -3221,7 +3236,7 @@ export async function runJortReconstructionStep(params: {
                     }
                 }
             }
-            if (!bOk && withinBudget()) backStalled += 1;
+            if (!bOk && withinBudget() && !stepHadNetworkError) backStalled += 1;
         }
 
         if (frontStalled >= 2 && (!tailChunk || backStalled >= 2)) break;
@@ -3304,13 +3319,13 @@ export async function runJortReconstructionStep(params: {
         reachedEnd,
         frontStalled,
         backStalled,
-        triedF: Array.from(triedF).slice(-140),
-        triedB: Array.from(triedB).slice(-100),
-        seenQ: Array.from(seenQ).slice(-180),
+        triedF: Array.from(triedF).slice(-400),
+        triedB: Array.from(triedB).slice(-200),
+        seenQ: Array.from(seenQ).slice(-350),
         totalCalls,
         discoverState: nextDiscoverState,
         exhaustedDiscTailSig: exhaustedDiscTailSig || undefined,
-        rateLimited: hitRateLimit || undefined,
+        rateLimited: hitRateLimit || (totalStepFailed > 0 && totalStepOk === 0) || undefined,
     };
 }
 
@@ -3323,6 +3338,7 @@ export function formatJortCursorForDisplay(cursor: JortReconstructionCursor): {
 } {
     const cleanTextBlock = (raw: string): string => repairJortOcrString(raw)
         .replace(/^#{1,6}\s*/gm, '')
+        .replace(/(^|\n)\s*\*\s+(?!\*)/g, '$1\n\n• ')
         .replace(/\*+/g, '')
         .replace(/\n+\s*#{2,6}\s+[^\n]*$/g, '')
         .replace(/\n+\s*(?:عدد\s+\d+|صفحة\s+\d+\s*(?:\||$))(?:\s*\n+\s*(?:ال|الرائد[^\n]*))?\s*$/gu, '')

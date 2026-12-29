@@ -2157,7 +2157,7 @@ export async function continueJortArticleFullText(
         timeBudgetMs: 4800,
     });
     if (!nextCursor) {
-        return buildJortResultFromCursor({ ...cursor, frontStalled: 2, backStalled: 2 });
+        return buildJortResultFromCursor({ ...cursor, rateLimited: true });
     }
     return buildJortResultFromCursor(nextCursor);
 }

@@ -487,7 +487,7 @@ export default function DashboardPage() {
     router.push('/regulatory-watch');
   };
 
-  const JORT_LOCAL_CACHE_KEY = 'jort_fulltext_cache_v4';
+  const JORT_LOCAL_CACHE_KEY = 'jort_fulltext_cache_v5';
 
   const readStoredJortComplete = (cacheKey: string): JortArticleFullTextResult | null => {
     try {
@@ -514,6 +514,162 @@ export default function DashboardPage() {
       }
       localStorage.setItem(JORT_LOCAL_CACHE_KEY, JSON.stringify(parsed));
     } catch { }
+  };
+
+  const runJortContinuationLoop = async (
+    reqId: number,
+    cacheKey: string,
+    initialResult: JortArticleFullTextResult
+  ) => {
+    let current = initialResult;
+    if (current.coverage !== 'partial' || !current.continuationCursor) return;
+    setJortArticleContinuing(true);
+    let useBrowserDirect = true;
+    let consecutiveBrowserErrors = 0;
+    let consecutiveRateLimits = 0;
+    let progressSteps = 0;
+    let rateLimitRetries = 0;
+    try {
+      while (progressSteps < 140) {
+        if (jortModalReqIdRef.current !== reqId || !current.continuationCursor || current.coverage === 'complete') {
+          break;
+        }
+
+        let nextRes: JortArticleFullTextResult | null = null;
+        let pauseMs = 280;
+        let wasRateLimited = false;
+
+        if (useBrowserDirect) {
+          try {
+            const prevCursor = current.continuationCursor;
+            const nextCursor = await runJortReconstructionStep({
+              cursor: prevCursor,
+              maxCalls: 18,
+              timeBudgetMs: 6500,
+            });
+            if (nextCursor && (nextCursor.totalCalls > prevCursor.totalCalls || nextCursor.reachedEnd || nextCursor.doc.length > prevCursor.doc.length || nextCursor.rateLimited)) {
+              consecutiveBrowserErrors = 0;
+              if (nextCursor.rateLimited) {
+                consecutiveRateLimits += 1;
+                pauseMs = consecutiveRateLimits >= 2 ? 7500 : 5500;
+                wasRateLimited = true;
+              } else {
+                consecutiveRateLimits = 0;
+              }
+              nextRes = buildJortResultFromCursorClient(nextCursor);
+            } else {
+              consecutiveBrowserErrors += 1;
+              if (consecutiveBrowserErrors >= 3) {
+                useBrowserDirect = false;
+              } else {
+                pauseMs = 3000;
+                wasRateLimited = true;
+              }
+            }
+          } catch {
+            consecutiveBrowserErrors += 1;
+            if (consecutiveBrowserErrors >= 3) {
+              useBrowserDirect = false;
+            } else {
+              pauseMs = 3000;
+              wasRateLimited = true;
+            }
+          }
+        }
+
+        if (!useBrowserDirect && !nextRes && jortModalReqIdRef.current === reqId) {
+          const srvRes = await continueJortArticleFullTextAction(current.continuationCursor);
+          if (srvRes) {
+            nextRes = srvRes;
+            if (srvRes.continuationCursor?.rateLimited) {
+              consecutiveRateLimits += 1;
+              pauseMs = consecutiveRateLimits >= 2 ? 7500 : 5500;
+              wasRateLimited = true;
+            } else {
+              consecutiveRateLimits = 0;
+              pauseMs = 350;
+            }
+          } else {
+            consecutiveRateLimits += 1;
+            if (consecutiveRateLimits >= 4) break;
+            pauseMs = 5000;
+            wasRateLimited = true;
+          }
+        }
+
+        if (wasRateLimited && rateLimitRetries < 120) {
+          rateLimitRetries++;
+        } else {
+          progressSteps++;
+        }
+
+        if (jortModalReqIdRef.current !== reqId) break;
+        if (!nextRes) {
+          await new Promise(resolve => setTimeout(resolve, pauseMs));
+          continue;
+        }
+        current = {
+          ...nextRes,
+          frenchSummary: nextRes.coverage === 'complete' ? '' : current.frenchSummary,
+          frenchTranslation: nextRes.coverage === 'complete' ? '' : current.frenchTranslation,
+        };
+        jortArticleCacheRef.current[cacheKey] = current;
+        setJortArticleData(current);
+        if (current.coverage === 'complete') {
+          persistStoredJortComplete(cacheKey, current);
+          if (jortViewModeRef.current === 'fr') {
+            setJortTranslating(true);
+            try {
+              const tr = await translateJortArticleAction({
+                arabicHeading: current.arabicHeading,
+                arabicText: current.arabicText,
+                additionalClauses: current.additionalClauses,
+                issueLabel: current.issueLabel,
+                articleLabel: current.articleLabel,
+              });
+              if (jortModalReqIdRef.current === reqId && !tr.error && (tr.frenchTranslation || tr.frenchSummary)) {
+                current = {
+                  ...current,
+                  frenchSummary: tr.frenchSummary || current.frenchSummary,
+                  frenchTranslation: tr.frenchTranslation || current.frenchTranslation,
+                };
+                jortArticleCacheRef.current[cacheKey] = current;
+                setJortArticleData(current);
+                persistStoredJortComplete(cacheKey, current);
+              }
+            } finally {
+              if (jortModalReqIdRef.current === reqId) setJortTranslating(false);
+            }
+          }
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, pauseMs));
+      }
+    } finally {
+      if (jortModalReqIdRef.current === reqId) {
+        setJortArticleContinuing(false);
+      }
+    }
+  };
+
+  const handleResumeJortArticle = async () => {
+    if (!selectedJortItem || !jortArticleData || jortArticleContinuing || jortArticleData.coverage === 'complete') return;
+    const reqId = ++jortModalReqIdRef.current;
+    const cacheKey = selectedJortItem.id || selectedJortItem.title;
+    if (jortArticleData.continuationCursor) {
+      const resetCursor = {
+        ...jortArticleData.continuationCursor,
+        frontStalled: 0,
+        backStalled: 0,
+        exhaustedDiscTailSig: undefined,
+      };
+      const resetRes = { ...jortArticleData, continuationCursor: resetCursor };
+      setJortArticleData(resetRes);
+      await runJortContinuationLoop(reqId, cacheKey, resetRes);
+      return;
+    }
+    delete jortArticleCacheRef.current[cacheKey];
+    await handleOpenJortArticleModal(selectedJortItem);
   };
 
   const handleOpenJortArticleModal = async (item: NewsItem) => {
@@ -572,93 +728,7 @@ export default function DashboardPage() {
     }
 
     if (current.coverage === 'partial' && current.continuationCursor) {
-      setJortArticleContinuing(true);
-      let useBrowserDirect = true;
-      let progressSteps = 0;
-      let rateLimitRetries = 0;
-      while (progressSteps < 75) {
-        if (jortModalReqIdRef.current !== reqId || !current.continuationCursor || current.coverage === 'complete') {
-          break;
-        }
-
-        let nextRes: JortArticleFullTextResult | null = null;
-        let pauseMs = 240;
-        let wasRateLimited = false;
-
-        if (useBrowserDirect) {
-          try {
-            const prevCursor = current.continuationCursor;
-            const nextCursor = await runJortReconstructionStep({
-              cursor: prevCursor,
-              maxCalls: 20,
-              timeBudgetMs: 5200,
-            });
-            if (nextCursor && (nextCursor.totalCalls > prevCursor.totalCalls || nextCursor.reachedEnd || nextCursor.doc.length > prevCursor.doc.length || nextCursor.rateLimited)) {
-              if (nextCursor.rateLimited) {
-                pauseMs = 6500;
-                wasRateLimited = true;
-              }
-              nextRes = buildJortResultFromCursorClient(nextCursor);
-            } else {
-              useBrowserDirect = false;
-            }
-          } catch {
-            useBrowserDirect = false;
-          }
-        }
-
-        if (!useBrowserDirect && !nextRes && jortModalReqIdRef.current === reqId) {
-          nextRes = await continueJortArticleFullTextAction(current.continuationCursor);
-          pauseMs = 300;
-        }
-
-        if (wasRateLimited && rateLimitRetries < 30) {
-          rateLimitRetries++;
-        } else {
-          progressSteps++;
-        }
-
-        if (jortModalReqIdRef.current !== reqId || !nextRes) break;
-        current = {
-          ...nextRes,
-          frenchSummary: nextRes.coverage === 'complete' ? '' : current.frenchSummary,
-          frenchTranslation: nextRes.coverage === 'complete' ? '' : current.frenchTranslation,
-        };
-        jortArticleCacheRef.current[cacheKey] = current;
-        setJortArticleData(current);
-        if (current.coverage === 'complete') {
-          persistStoredJortComplete(cacheKey, current);
-          if (jortViewModeRef.current === 'fr') {
-            setJortTranslating(true);
-            try {
-              const tr = await translateJortArticleAction({
-                arabicHeading: current.arabicHeading,
-                arabicText: current.arabicText,
-                additionalClauses: current.additionalClauses,
-                issueLabel: current.issueLabel,
-                articleLabel: current.articleLabel,
-              });
-              if (jortModalReqIdRef.current === reqId && !tr.error && (tr.frenchTranslation || tr.frenchSummary)) {
-                current = {
-                  ...current,
-                  frenchSummary: tr.frenchSummary || current.frenchSummary,
-                  frenchTranslation: tr.frenchTranslation || current.frenchTranslation,
-                };
-                jortArticleCacheRef.current[cacheKey] = current;
-                setJortArticleData(current);
-                persistStoredJortComplete(cacheKey, current);
-              }
-            } finally {
-              if (jortModalReqIdRef.current === reqId) setJortTranslating(false);
-            }
-          }
-          break;
-        }
-        await new Promise(resolve => setTimeout(resolve, pauseMs));
-      }
-      if (jortModalReqIdRef.current === reqId) {
-        setJortArticleContinuing(false);
-      }
+      await runJortContinuationLoop(reqId, cacheKey, current);
     }
   };
 
@@ -4785,6 +4855,16 @@ export default function DashboardPage() {
                         <RefreshCw className="h-3 w-3 animate-spin" />
                         Extraction de la suite jusqu&apos;à l&apos;article suivant…
                       </span>
+                    )}
+                    {!jortArticleContinuing && !jortArticleLoading && jortArticleData?.coverage === 'partial' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleResumeJortArticle()}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-600 hover:bg-sky-700 text-white transition-colors"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        Continuer l&apos;extraction
+                      </button>
                     )}
                   </div>
                   <DialogTitle dir="auto" className="text-base sm:text-lg font-black tracking-tight text-slate-900 dark:text-white leading-snug">
