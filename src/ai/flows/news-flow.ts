@@ -1034,12 +1034,53 @@ function buildJortDirectAndViewerUrls(params: {
     };
 }
 
+function isCitationOccurrence(cleanText: string, matchIndex: number, matchLength: number): boolean {
+    const before = cleanText.slice(Math.max(0, matchIndex - 32), matchIndex);
+    const after = cleanText.slice(matchIndex + matchLength, matchIndex + matchLength + 40);
+    // Citations en arabe : "على معنى الفصل 101 من مجلة التامين", "أحكام الفصل 36 من القانون", "إطار الفصل 43", "للفصل / بالفصل"
+    if (/(?:معنى|أحكام|احكام|إطار|اطار|من|في|إلى|الى|بمقتضى|طبقا\s+ل?|عملا\s+ب?|المنصوص\s+عليه\s*ب?|الواردة\s*ب?|تتميم|تعديل|إلغاء|الغاء|تعوض|يلغى|تلغى|حسب|وفق|على|ل|ب|و)\s*$/i.test(before)) {
+        return true;
+    }
+    // Morceau tronqué de "على" -> "ى الفصل 101" devant "من مجلة"
+    if (/(?:^|\s)ى\s+$/.test(before) && /^\s*(?:من\s+(?:المجلة|مجلة|القانون|القرار|الأمر|المرسوم)|مكرر\s+من)/.test(after)) {
+        return true;
+    }
+    if (/^\s*(?:مكرر\s+)?(?:من\s+(?:المجلة|مجلة|القانون|القرار|الأمر|المرسوم))/.test(after)) {
+        return true;
+    }
+    // Citations en français : "de l'article 101 du code", "modifiant l'article 36 de la loi", "au sens de l'article..."
+    if (/(?:\b(?:de|du|des|audit|aux|à|par|selon|modifiant|abrogeant|complétant|visé\s+à|prévu\s+à)\s*(?:l['’]|les?)?|['’])\s*$/i.test(before)) {
+        return true;
+    }
+    if (/^\s*(?:bis|ter|quater)?\s*(?:du\s+(?:code|décret)|de\s+la\s+loi|dudit|précité)/i.test(after)) {
+        return true;
+    }
+    return false;
+}
+
+function extractPrimaryJortArticleNumber(text: string, lang: 'ar' | 'fr'): number | undefined {
+    const clean = toWesternDigits(text);
+    const rx = lang === 'ar'
+        ? /(?:ا?لفصل|Article)\s+(\d+)/gi
+        : /(?:Article|الفصل)\s+(\d+)/gi;
+    let m: RegExpExecArray | null;
+    while ((m = rx.exec(clean)) !== null) {
+        if (isCitationOccurrence(clean, m.index, m[0].length)) continue;
+        const n = Number(m[1]);
+        if (Number.isFinite(n) && n >= 1 && n <= 999) {
+            return n;
+        }
+    }
+    return undefined;
+}
+
 function parseArticleNumbersFromText(text: string): number[] {
     const clean = toWesternDigits(text);
     const nums: number[] = [];
     const rx = /(?:ا?لفصل|Article)\s+(\d+)/gi;
     let m: RegExpExecArray | null;
     while ((m = rx.exec(clean)) !== null) {
+        if (isCitationOccurrence(clean, m.index, m[0].length)) continue;
         const n = Number(m[1]);
         if (Number.isFinite(n) && n >= 1 && n <= 999 && !nums.includes(n)) {
             nums.push(n);
@@ -1182,7 +1223,7 @@ async function enrichJortPagesWithArticleHeaders(
                 const rPage = Number(toWesternDigits(String(r.page || '')));
                 if (rIssue !== issue || !Number.isFinite(rPage) || rPage < 1) return;
                 const cleanSnip = decodeHtmlEntities(r.snippet || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-                const headingRx = /(?:ا?لفصل|Article)\s+(\d+|premier|1er|الأول|الاول)\s*[-–:]/gi;
+                const headingRx = /(?:ا?لفصل|Article)\s+(\d+|premier|1er|الأول|الاول)\s*[-–:.]/gi;
                 const headingNums: number[] = [];
                 let hm: RegExpExecArray | null;
                 while ((hm = headingRx.exec(toWesternDigits(cleanSnip))) !== null) {
@@ -1224,21 +1265,21 @@ async function enrichJortPagesWithArticleHeaders(
         }
     });
 
-    const probeList = Array.from(candidateNumbers).slice(0, 6);
+    const probeList = Array.from(candidateNumbers).slice(0, 18);
     if (probeList.length === 0) return;
 
     const probedByPage = new Map<number, JortArticleHeading[]>();
     const probeLang = dominantLang;
     const probeKeyword = probeLang === 'ar' ? 'الفصل' : 'Article';
     const probeResults = await Promise.allSettled(probeList.map(async num => {
-        const phrase = probeLang === 'fr' && num === 1 ? '"Article premier"' : `"${probeKeyword} ${num} -"`;
+        const phrase = probeLang === 'fr' && num === 1 ? '"Article premier"' : `"${probeKeyword} ${num}"`;
         const params = new URLSearchParams({
             q: phrase,
             collection: 'journal-officiel',
             lang: probeLang,
             year: String(year),
             sort: 'newest',
-            limit: '5',
+            limit: '8',
         });
         const resp = await fetchJortJson<JortSearchResponse>(
             searchBaseUrl + '?' + params.toString(),
@@ -1462,6 +1503,7 @@ interface JortExtractedArticle {
     opening: string;
     clauses: string[];
     fullVerbatim?: string;
+    discoveredArticleNum?: number;
     coverage: 'complete' | 'partial';
     sourceMode: 'api-v1-full' | 'public-search-reconstructed' | 'cached-metadata';
 }
@@ -1754,6 +1796,7 @@ async function reconstructJortArticleFromPublicSearch(params: {
         heading: formatted.heading,
         opening: formatted.opening,
         clauses: formatted.clauses,
+        discoveredArticleNum: cursor.articleNum,
         coverage: formatted.coverage,
         sourceMode: 'public-search-reconstructed',
     };
@@ -1988,8 +2031,6 @@ export async function fetchJortArticleFullText(item: {
 }): Promise<JortArticleFullTextResult> {
     const idParts = (item.id || '').match(/^jort:(\d{4}):(\d+):(ar|fr):p(\d+):/i);
     const titleIssueMatch = (item.title || '').match(/n°\s*(\d+)\s*\((\d{4})\)/i);
-    const artMatch = (item.title || item.originalDescription || '').match(/\bArticle\s+(\d+)\b/i);
-    const arArtMatch = (item.originalTitle || item.title || item.originalDescription || '').match(/الفصل\s+(\d+)/);
 
     const year = item.jortMeta?.year || (idParts ? Number(idParts[1]) : titleIssueMatch ? Number(titleIssueMatch[2]) : new Date().getFullYear());
     const issue = (item.jortMeta?.issue || (idParts ? idParts[2] : titleIssueMatch ? titleIssueMatch[1] : '001')).padStart(3, '0');
@@ -1998,7 +2039,10 @@ export async function fetchJortArticleFullText(item: {
     const hasArabicContent = /[\u0600-\u06FF]/.test(contentHint);
     const language: 'ar' | 'fr' = item.jortMeta?.language
         || (idParts?.[3] === 'fr' ? 'fr' : idParts?.[3] === 'ar' ? 'ar' : (hasArabicContent ? 'ar' : 'fr'));
-    const articleNum = item.jortMeta?.articleNumber ?? (artMatch ? Number(artMatch[1]) : arArtMatch ? Number(arArtMatch[1]) : undefined);
+    const fallbackArtNum =
+        extractPrimaryJortArticleNumber(item.originalTitle || item.title || '', language)
+        ?? extractPrimaryJortArticleNumber(item.originalDescription || item.description || '', language);
+    const articleNum = item.jortMeta?.articleNumber ?? fallbackArtNum;
 
     const formatArticleLabel = (lang: 'ar' | 'fr') => articleNum
         ? (lang === 'ar' ? `الفصل ${articleNum}` : `Article ${articleNum}`)
@@ -2074,8 +2118,8 @@ export async function fetchJortArticleFullText(item: {
             heading: item.jortMeta?.sectionHeading,
             seedSnippets,
         },
-        maxCalls: 28,
-        timeBudgetMs: 6200,
+        maxCalls: 16,
+        timeBudgetMs: 4200,
     });
 
     if (cursor) {
@@ -2109,8 +2153,8 @@ export async function continueJortArticleFullText(
 ): Promise<JortArticleFullTextResult> {
     const nextCursor = await runJortReconstructionStep({
         cursor,
-        maxCalls: 28,
-        timeBudgetMs: 6200,
+        maxCalls: 18,
+        timeBudgetMs: 4800,
     });
     if (!nextCursor) {
         return buildJortResultFromCursor({ ...cursor, frontStalled: 2, backStalled: 2 });
@@ -2581,7 +2625,7 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             let extracted: JortExtractedArticle | null = null;
             if (cand.v1Pages) {
                 extracted = sliceJortArticleFromIssuePages(cand.v1Pages, cand.group.page, cand.articleNum);
-            } else if (reconstructedCount < 4) {
+            } else if (reconstructedCount < 6) {
                 reconstructedCount += 1;
                 if (reconstructedCount > 1) await sleepMs(180);
                 extracted = await reconstructJortArticleFromPublicSearch({
@@ -2590,9 +2634,17 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
                     page: cand.group.page,
                     language: cand.group.language,
                     articleNum: cand.articleNum,
-                    maxCalls: 8,
+                    maxCalls: 10,
                     seedSnippets: scopedSeeds,
                 });
+                if (extracted?.discoveredArticleNum && cand.articleNum === undefined) {
+                    cand.articleNum = extracted.discoveredArticleNum;
+                    const baseLabel = cand.group.language === 'ar'
+                        ? `الفصل ${cand.articleNum}`
+                        : `Article ${cand.articleNum}`;
+                    cand.articleLabel = cand.codeReference ? `${baseLabel} (${cand.codeReference})` : baseLabel;
+                    cand.textAnchor = `${cand.group.language === 'ar' ? 'الفصل' : 'Article'} ${cand.articleNum}`;
+                }
             }
 
             const combinedCheck = extracted

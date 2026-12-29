@@ -299,7 +299,14 @@ export interface JortReconstructionCursor {
   discoverState?: {
     tailSig: string;
     prefix: string;
+    idx?: number;
+    phase?: 'base' | 'ctx';
+    phrase?: string;
+    w1?: string;
+    w2?: string;
   };
+  exhaustedDiscTailSig?: string;
+  rateLimited?: boolean;
 }
 
 export interface JortArticleFullTextResult {

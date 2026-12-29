@@ -40,6 +40,7 @@ import { cn } from "@/lib/utils";
 import { useTimeline } from "@/contexts/TimelineContext";
 import { TimelineCard } from "@/components/timeline/TimelineCard";
 import { continueJortArticleFullTextAction, getJortArticleFullTextAction, summarizeNewsAction, translateJortArticleAction } from "./actions";
+import { buildJortResultFromCursorClient, runJortReconstructionStep } from "@/lib/jort-reconstructor-core";
 import { useToast } from "@/hooks/use-toast";
 import { Sparkles, Calendar as CalendarIcon, Check, Clock, ChevronLeft, ChevronRight, Copy } from "lucide-react";
 import { useUser } from "@/contexts/UserContext";
@@ -486,7 +487,7 @@ export default function DashboardPage() {
     router.push('/regulatory-watch');
   };
 
-  const JORT_LOCAL_CACHE_KEY = 'jort_fulltext_cache_v3';
+  const JORT_LOCAL_CACHE_KEY = 'jort_fulltext_cache_v4';
 
   const readStoredJortComplete = (cacheKey: string): JortArticleFullTextResult | null => {
     try {
@@ -572,11 +573,51 @@ export default function DashboardPage() {
 
     if (current.coverage === 'partial' && current.continuationCursor) {
       setJortArticleContinuing(true);
-      for (let step = 0; step < 8; step++) {
+      let useBrowserDirect = true;
+      let progressSteps = 0;
+      let rateLimitRetries = 0;
+      while (progressSteps < 75) {
         if (jortModalReqIdRef.current !== reqId || !current.continuationCursor || current.coverage === 'complete') {
           break;
         }
-        const nextRes = await continueJortArticleFullTextAction(current.continuationCursor);
+
+        let nextRes: JortArticleFullTextResult | null = null;
+        let pauseMs = 240;
+        let wasRateLimited = false;
+
+        if (useBrowserDirect) {
+          try {
+            const prevCursor = current.continuationCursor;
+            const nextCursor = await runJortReconstructionStep({
+              cursor: prevCursor,
+              maxCalls: 20,
+              timeBudgetMs: 5200,
+            });
+            if (nextCursor && (nextCursor.totalCalls > prevCursor.totalCalls || nextCursor.reachedEnd || nextCursor.doc.length > prevCursor.doc.length || nextCursor.rateLimited)) {
+              if (nextCursor.rateLimited) {
+                pauseMs = 6500;
+                wasRateLimited = true;
+              }
+              nextRes = buildJortResultFromCursorClient(nextCursor);
+            } else {
+              useBrowserDirect = false;
+            }
+          } catch {
+            useBrowserDirect = false;
+          }
+        }
+
+        if (!useBrowserDirect && !nextRes && jortModalReqIdRef.current === reqId) {
+          nextRes = await continueJortArticleFullTextAction(current.continuationCursor);
+          pauseMs = 300;
+        }
+
+        if (wasRateLimited && rateLimitRetries < 30) {
+          rateLimitRetries++;
+        } else {
+          progressSteps++;
+        }
+
         if (jortModalReqIdRef.current !== reqId || !nextRes) break;
         current = {
           ...nextRes,
@@ -613,6 +654,7 @@ export default function DashboardPage() {
           }
           break;
         }
+        await new Promise(resolve => setTimeout(resolve, pauseMs));
       }
       if (jortModalReqIdRef.current === reqId) {
         setJortArticleContinuing(false);
