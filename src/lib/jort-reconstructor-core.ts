@@ -2072,7 +2072,7 @@ export async function runJortReconstructionStep(params: {
             // Never copy a substantive clause containing colons, numbers, percentages, quotes, or currency/time units from an earlier bullet/clause.
             // Instead, probe for the diverging word right before ':' or '(' (e.g., "شخص طبيعي:" vs "شخص معنوي:", "physique :" vs "morale :")
             // while verifying left context matches the repeated prefix word-for-word.
-            const hasSubstantiveCtx = /[:\d%]|دينار|دنانير|مليم|شهر|شهرا|أشهر|يوم|يوما|عام|سنة|dinar|dinars|mois|jour|jours|an|ans/i.test(text.slice(-90));
+            const hasSubstantiveCtx = /[:\d%]|دينار|دنانير|مليم|شهر|شهرا|أشهر|يوم|يوما|عام|سنة|dinar|dinars|mois|jour|jours|an|ans/i.test(text.slice(-36));
             if (hasSubstantiveCtx || /[:\d%«»"“”]/.test(remSentence)) {
                 const mDivEnd = /^([\s\S]{3,110}?)(?::|\s*\(\d)/.exec(remSentence);
                 if (mDivEnd && withinBudget()) {
@@ -2176,10 +2176,10 @@ export async function runJortReconstructionStep(params: {
                     const joined = `${baseJoin}${rawDropLen > 0 && !remSentence.startsWith(' ') ? ' ' : ''}${remSentence}`;
                     const mergedAfter = tryHitsMergeFwd(joined, [h], true);
                     if (mergedAfter && mergedAfter.length > joined.length + 2) {
-                        const nMergedAdd = normalizeJortAlign(mergedAfter.slice(joined.length)).norm.trim();
-                        if (nMergedAdd.length >= 8 && !nFullText.includes(nMergedAdd.slice(0, Math.min(20, nMergedAdd.length)))) {
-                            return mergedAfter;
-                        }
+                        return mergedAfter;
+                    }
+                    if (!hasSubstantiveCtx && probeKey.length >= 22) {
+                        return joined;
                     }
                 }
             }
@@ -2236,31 +2236,39 @@ export async function runJortReconstructionStep(params: {
         const uaMemoKey = `__ua:${tailSig}:${ctxW}:${w2}`;
         if (isRepeatedZone && idxStart === 0 && phaseStart === 'base' && ctxW && w2.length >= 4 && !triedF.has(uaMemoKey) && withinBudget()) {
             const uaQs = [`"${ctxW}" "${w2}"`];
+            let cpQ = '';
+            let cpPairNorm = '';
             // Also try the nearest 2-word anchor before ':' in the repeated tail (e.g. "مجلة التأمين" "دينار" -> skips 35-char alphabet scan!)
             const mColonPre = /([^.!؟؛\n:]{8,80}):[^.!؟؛\n:]{2,55}$/.exec(text.slice(-140));
             if (mColonPre) {
                 const cpToks = tokWords(mColonPre[1]).filter(w => w.length >= 3 && !STOPS.has(w));
                 if (cpToks.length >= 2) {
                     const cpPair = `${cpToks[cpToks.length - 2]} ${cpToks[cpToks.length - 1]}`;
-                    const cpQ = sanitizeJortFtsQuery(`"${cpPair}" "${w2}"`);
+                    cpQ = sanitizeJortFtsQuery(`"${cpPair}" "${w2}"`);
+                    cpPairNorm = normalizeJortAlign(cpPair).norm.trim();
                     if (cpQ && !uaQs.includes(cpQ)) uaQs.unshift(cpQ);
                 }
             }
             const rUa = await runDiscBatch(uaQs, pages);
-            for (const r of rUa) {
+            for (let ui = 0; ui < rUa.length; ui++) {
+                const r = rUa[ui];
                 const cm = tryHitsMergeFwd(text, r.hits);
                 if (cm) { nextDiscoverState = undefined; return { text: cm, exhausted: false }; }
-                // Fast pre-seed: if snippet matched tail right before a single new letter, start directly at that letter instead of j=0!
-                const nW2 = normalizeJortAlign(w2).norm.trim();
-                for (const h of r.hits) {
-                    const { norm: nSn, startMap: smSn, endMap: emSn } = normalizeJortAlign(h.snip);
-                    const pi = nSn.indexOf(nW2);
-                    if (pi >= 0 && emSn.length > 0 && smSn.length > 0 && !hitContradictsTailLeft(text, [h], w2)) {
+                // Only pre-seed `curP` from the colon-anchored hit when the anchor itself is visible AND the next char diverges from earlier `w2` occurrences
+                if (!curP && cpPairNorm && uaQs[ui] === cpQ) {
+                    const nW2 = normalizeJortAlign(w2).norm.trim();
+                    for (const h of r.hits) {
+                        const { norm: nSn, startMap: smSn, endMap: emSn } = normalizeJortAlign(h.snip);
+                        const pi = nSn.indexOf(nW2);
+                        if (pi < 0 || emSn.length === 0 || smSn.length === 0) continue;
+                        if (!nSn.slice(0, pi).includes(cpPairNorm)) continue;
+                        if (hitContradictsTailLeft(text, [h], w2)) continue;
                         const rawAft = h.snip.slice(emSn[Math.min(emSn.length - 1, pi + nW2.length - 1)]).trimStart();
                         if (rawAft && !/^[.!؟؛,:()«»"“”\n]/.test(rawAft)) {
                             const firstCh = rawAft[0];
+                            const nFch = normalizeJortAlign(firstCh).norm.trim();
                             const targetAlpha = isAr ? AR_C1 : FR_CHARS;
-                            if (!curP && targetAlpha.includes(firstCh)) {
+                            if (nFch && !nDocFull.includes(`${nW2} ${nFch}`) && targetAlpha.includes(firstCh)) {
                                 curP = firstCh;
                                 idxStart = 0;
                                 phaseStart = 'base';
