@@ -1823,6 +1823,7 @@ function buildJortResultFromCursor(cursor: JortReconstructionCursor): JortArticl
         sourceMode: 'public-search-reconstructed',
         officialUrl: cursor.officialUrl,
         continuationCursor: canContinue ? cursor : undefined,
+        lastCursor: !cursor.reachedEnd ? cursor : undefined,
     };
 }
 

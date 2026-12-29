@@ -3413,5 +3413,6 @@ export function buildJortResultFromCursorClient(cursor: JortReconstructionCursor
         sourceMode: 'public-search-reconstructed',
         officialUrl: cursor.officialUrl,
         continuationCursor: canContinue ? cursor : undefined,
+        lastCursor: !cursor.reachedEnd ? cursor : undefined,
     };
 }

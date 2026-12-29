@@ -489,25 +489,67 @@ export default function DashboardPage() {
 
   const JORT_LOCAL_CACHE_KEY = 'jort_fulltext_cache_v5';
 
-  const readStoredJortComplete = (cacheKey: string): JortArticleFullTextResult | null => {
+  const getJortSharedDocId = (item: NewsItem): string => {
+    if (item.jortMeta) {
+      const issue = String(item.jortMeta.issue || '').padStart(3, '0');
+      const art = item.jortMeta.articleNumber ?? 'unk';
+      return `jort_extracted_${item.jortMeta.year}_${issue}_p${item.jortMeta.page}_a${art}`;
+    }
+    const raw = (item.id || item.title || 'item')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 80);
+    return `jort_extracted_${raw || 'item'}`;
+  };
+
+  const stripUndefinedDeep = (val: any): any => {
+    if (Array.isArray(val)) return val.map(stripUndefinedDeep).filter(v => v !== undefined);
+    if (val && typeof val === 'object') {
+      const out: Record<string, any> = {};
+      for (const [k, v] of Object.entries(val)) {
+        if (v !== undefined) out[k] = stripUndefinedDeep(v);
+      }
+      return out;
+    }
+    return val;
+  };
+
+  const readStoredJortLocal = (cacheKey: string): JortArticleFullTextResult | null => {
     try {
       const raw = localStorage.getItem(JORT_LOCAL_CACHE_KEY);
       if (!raw) return null;
       const parsed = JSON.parse(raw) as Record<string, JortArticleFullTextResult>;
       const hit = parsed?.[cacheKey];
-      return hit && hit.coverage === 'complete' && hit.arabicText?.trim().length > 40 ? hit : null;
+      if (!hit || !hit.arabicText || hit.arabicText.trim().length <= 40) return null;
+      return hit;
     } catch {
       return null;
     }
   };
 
-  const persistStoredJortComplete = (cacheKey: string, val: JortArticleFullTextResult) => {
-    if (val.coverage !== 'complete') return;
+  const persistStoredJortLocal = (cacheKey: string, val: JortArticleFullTextResult) => {
+    if (!val.arabicText || val.arabicText.trim().length <= 40) return;
     try {
       const raw = localStorage.getItem(JORT_LOCAL_CACHE_KEY);
       const parsed = raw ? (JSON.parse(raw) as Record<string, JortArticleFullTextResult>) : {};
-      const { continuationCursor: _omit, ...cleanVal } = val;
-      parsed[cacheKey] = cleanVal;
+      const existing = parsed[cacheKey];
+      if (existing?.coverage === 'complete' && val.coverage !== 'complete') return;
+      if (
+        existing?.coverage === 'partial' &&
+        val.coverage === 'partial' &&
+        (existing.arabicText?.length || 0) > (val.arabicText?.length || 0)
+      ) {
+        return;
+      }
+      const cleanVal: JortArticleFullTextResult = val.coverage === 'complete'
+        ? { ...val, continuationCursor: undefined, lastCursor: undefined }
+        : {
+            ...val,
+            continuationCursor: undefined,
+            lastCursor: val.lastCursor || val.continuationCursor,
+          };
+      parsed[cacheKey] = stripUndefinedDeep(cleanVal);
       const keys = Object.keys(parsed);
       if (keys.length > 40) {
         delete parsed[keys[0]];
@@ -516,9 +558,61 @@ export default function DashboardPage() {
     } catch { }
   };
 
+  const readSharedJortFromFirestore = async (sharedDocId: string): Promise<JortArticleFullTextResult | null> => {
+    if (!isFirebaseConfigured || !db) return null;
+    try {
+      const { doc, getDoc } = await import("firebase/firestore");
+      const snap = await getDoc(doc(db, "news", sharedDocId));
+      if (!snap.exists()) return null;
+      const data = snap.data() as JortArticleFullTextResult;
+      if (!data?.arabicText || data.arabicText.trim().length <= 40) return null;
+      return data;
+    } catch (err) {
+      console.warn("Lecture cache partagé JORT Firestore impossible:", err);
+      return null;
+    }
+  };
+
+  const persistSharedJortToFirestore = async (sharedDocId: string, val: JortArticleFullTextResult) => {
+    if (!isFirebaseConfigured || !db || !val.arabicText || val.arabicText.trim().length <= 40) return;
+    if (val.coverage !== 'complete' && !val.lastCursor && !val.continuationCursor) return;
+    try {
+      const { doc, getDoc, setDoc } = await import("firebase/firestore");
+      const ref = doc(db, "news", sharedDocId);
+      if (val.coverage !== 'complete') {
+        const snap = await getDoc(ref);
+        if (snap.exists()) {
+          const existing = snap.data() as JortArticleFullTextResult;
+          if (existing?.coverage === 'complete') return;
+          if ((existing?.arabicText?.length || 0) > (val.arabicText?.length || 0)) return;
+        }
+      }
+      const rawCursor = val.coverage === 'complete' ? undefined : (val.lastCursor || val.continuationCursor);
+      const compactCursor = rawCursor
+        ? {
+            ...rawCursor,
+            triedF: (rawCursor.triedF || []).slice(-250),
+            triedB: (rawCursor.triedB || []).slice(-150),
+            seenQ: (rawCursor.seenQ || []).slice(-250),
+          }
+        : undefined;
+      const payload = stripUndefinedDeep({
+        ...val,
+        continuationCursor: undefined,
+        lastCursor: compactCursor,
+        savedAt: new Date().toISOString(),
+        savedBy: user?.email || undefined,
+      });
+      await setDoc(ref, payload);
+    } catch (err) {
+      console.warn("Sauvegarde cache partagé JORT Firestore impossible:", err);
+    }
+  };
+
   const runJortContinuationLoop = async (
     reqId: number,
     cacheKey: string,
+    sharedDocId: string,
     initialResult: JortArticleFullTextResult
   ) => {
     let current = initialResult;
@@ -529,6 +623,7 @@ export default function DashboardPage() {
     let consecutiveRateLimits = 0;
     let progressSteps = 0;
     let rateLimitRetries = 0;
+    let lastPersistedLen = current.arabicText?.length || 0;
     try {
       while (progressSteps < 140) {
         if (jortModalReqIdRef.current !== reqId || !current.continuationCursor || current.coverage === 'complete') {
@@ -615,8 +710,9 @@ export default function DashboardPage() {
         };
         jortArticleCacheRef.current[cacheKey] = current;
         setJortArticleData(current);
+        persistStoredJortLocal(cacheKey, current);
         if (current.coverage === 'complete') {
-          persistStoredJortComplete(cacheKey, current);
+          void persistSharedJortToFirestore(sharedDocId, current);
           if (jortViewModeRef.current === 'fr') {
             setJortTranslating(true);
             try {
@@ -635,7 +731,8 @@ export default function DashboardPage() {
                 };
                 jortArticleCacheRef.current[cacheKey] = current;
                 setJortArticleData(current);
-                persistStoredJortComplete(cacheKey, current);
+                persistStoredJortLocal(cacheKey, current);
+                void persistSharedJortToFirestore(sharedDocId, current);
               }
             } finally {
               if (jortModalReqIdRef.current === reqId) setJortTranslating(false);
@@ -643,9 +740,21 @@ export default function DashboardPage() {
           }
           break;
         }
+        if (
+          progressSteps > 0 &&
+          progressSteps % 8 === 0 &&
+          (current.arabicText?.length || 0) > lastPersistedLen
+        ) {
+          lastPersistedLen = current.arabicText?.length || 0;
+          void persistSharedJortToFirestore(sharedDocId, current);
+        }
         await new Promise(resolve => setTimeout(resolve, pauseMs));
       }
     } finally {
+      if (current.coverage === 'partial' && (current.lastCursor || current.continuationCursor)) {
+        persistStoredJortLocal(cacheKey, current);
+        void persistSharedJortToFirestore(sharedDocId, current);
+      }
       if (jortModalReqIdRef.current === reqId) {
         setJortArticleContinuing(false);
       }
@@ -656,16 +765,65 @@ export default function DashboardPage() {
     if (!selectedJortItem || !jortArticleData || jortArticleContinuing || jortArticleData.coverage === 'complete') return;
     const reqId = ++jortModalReqIdRef.current;
     const cacheKey = selectedJortItem.id || selectedJortItem.title;
-    if (jortArticleData.continuationCursor) {
+    const sharedDocId = getJortSharedDocId(selectedJortItem);
+    const savedCursor = jortArticleData.continuationCursor || jortArticleData.lastCursor;
+    if (savedCursor) {
+      const stuckTail = savedCursor.doc.slice(-24);
+      const keptTriedF = stuckTail
+        ? (savedCursor.triedF || []).filter(k => !k.includes(stuckTail))
+        : (savedCursor.triedF || []);
       const resetCursor = {
-        ...jortArticleData.continuationCursor,
+        ...savedCursor,
         frontStalled: 0,
         backStalled: 0,
         exhaustedDiscTailSig: undefined,
+        discoverState: undefined,
+        triedF: keptTriedF,
+        rateLimited: undefined,
       };
-      const resetRes = { ...jortArticleData, continuationCursor: resetCursor };
+      const resetRes: JortArticleFullTextResult = {
+        ...jortArticleData,
+        continuationCursor: resetCursor,
+        lastCursor: resetCursor,
+      };
+      jortArticleCacheRef.current[cacheKey] = resetRes;
       setJortArticleData(resetRes);
-      await runJortContinuationLoop(reqId, cacheKey, resetRes);
+      await runJortContinuationLoop(reqId, cacheKey, sharedDocId, resetRes);
+      return;
+    }
+    if (selectedJortItem.jortMeta && jortArticleData.arabicText && jortArticleData.arabicText.trim().length > 40) {
+      const meta = selectedJortItem.jortMeta;
+      const seedCursor = {
+        year: meta.year,
+        issue: String(meta.issue || '').padStart(3, '0'),
+        page: meta.page,
+        actualPage: meta.page,
+        tailPages: [meta.page, meta.page + 1],
+        language: jortArticleData.language || meta.language,
+        articleNum: meta.articleNumber,
+        articleLabel: jortArticleData.articleLabel,
+        issueLabel: jortArticleData.issueLabel,
+        date: jortArticleData.date,
+        officialUrl: jortArticleData.officialUrl,
+        heading: jortArticleData.arabicHeading,
+        doc: jortArticleData.arabicText,
+        tailChunk: (jortArticleData.additionalClauses && jortArticleData.additionalClauses[0]) || '',
+        reachedEnd: false,
+        frontStalled: 0,
+        backStalled: 0,
+        triedF: [],
+        triedB: [],
+        seenQ: [],
+        totalCalls: 0,
+      };
+      const resumedFromText: JortArticleFullTextResult = {
+        ...jortArticleData,
+        continuationCursor: seedCursor,
+        lastCursor: seedCursor,
+      };
+      jortArticleCacheRef.current[cacheKey] = resumedFromText;
+      setJortArticleData(resumedFromText);
+      await runJortContinuationLoop(reqId, cacheKey, sharedDocId, resumedFromText);
       return;
     }
     delete jortArticleCacheRef.current[cacheKey];
@@ -683,22 +841,67 @@ export default function DashboardPage() {
     setIsJortModalOpen(true);
 
     const cacheKey = item.id || item.title;
-    const cached = jortArticleCacheRef.current[cacheKey] || readStoredJortComplete(cacheKey);
-    if (cached && (cached.coverage === 'complete' || !cached.continuationCursor)) {
-      jortArticleCacheRef.current[cacheKey] = cached;
-      setJortArticleData(cached);
+    const sharedDocId = getJortSharedDocId(item);
+    const localMem = jortArticleCacheRef.current[cacheKey];
+    const localStored = readStoredJortLocal(cacheKey);
+    const localBest =
+      localMem?.coverage === 'complete'
+        ? localMem
+        : localStored?.coverage === 'complete'
+          ? localStored
+          : (localMem && localStored
+              ? ((localMem.arabicText?.length || 0) >= (localStored.arabicText?.length || 0) ? localMem : localStored)
+              : (localMem || localStored));
+
+    if (localBest?.coverage === 'complete') {
+      jortArticleCacheRef.current[cacheKey] = localBest;
+      setJortArticleData(localBest);
       setJortArticleLoading(false);
       return;
     }
 
-    let current: JortArticleFullTextResult;
-    if (cached) {
-      current = cached;
-      setJortArticleData(cached);
+    if (localBest) {
+      setJortArticleData(localBest);
       setJortArticleLoading(false);
     } else {
       setJortArticleData(null);
       setJortArticleLoading(true);
+    }
+
+    // Consulter le cache partagé Firestore (si un autre admin a déjà extrait l'article complet ou plus avancé)
+    const shared = await readSharedJortFromFirestore(sharedDocId);
+    if (jortModalReqIdRef.current !== reqId) return;
+    if (shared?.coverage === 'complete') {
+      jortArticleCacheRef.current[cacheKey] = shared;
+      persistStoredJortLocal(cacheKey, shared);
+      setJortArticleData(shared);
+      setJortArticleLoading(false);
+      return;
+    }
+
+    let current: JortArticleFullTextResult | null = null;
+    if (shared && (!localBest || (shared.arabicText?.length || 0) > (localBest.arabicText?.length || 0))) {
+      current = shared;
+    } else if (localBest) {
+      current = localBest;
+    }
+
+    if (current) {
+      const savedCursor = current.continuationCursor || current.lastCursor;
+      if (savedCursor && current.coverage === 'partial') {
+        const autoCursor = {
+          ...savedCursor,
+          frontStalled: 0,
+          backStalled: 0,
+          exhaustedDiscTailSig: undefined,
+          discoverState: undefined,
+        };
+        current = { ...current, continuationCursor: autoCursor, lastCursor: autoCursor };
+      }
+      jortArticleCacheRef.current[cacheKey] = current;
+      setJortArticleData(current);
+      setJortArticleLoading(false);
+    } else {
       try {
         current = await getJortArticleFullTextAction(item);
       } catch {
@@ -724,11 +927,14 @@ export default function DashboardPage() {
       jortArticleCacheRef.current[cacheKey] = current;
       setJortArticleData(current);
       setJortArticleLoading(false);
-      persistStoredJortComplete(cacheKey, current);
+      persistStoredJortLocal(cacheKey, current);
+      if (current.coverage === 'complete') {
+        void persistSharedJortToFirestore(sharedDocId, current);
+      }
     }
 
     if (current.coverage === 'partial' && current.continuationCursor) {
-      await runJortContinuationLoop(reqId, cacheKey, current);
+      await runJortContinuationLoop(reqId, cacheKey, sharedDocId, current);
     }
   };
 
@@ -768,6 +974,10 @@ export default function DashboardPage() {
         if (selectedJortItem) {
           const cacheKey = selectedJortItem.id || selectedJortItem.title;
           jortArticleCacheRef.current[cacheKey] = updated;
+          if (updated.coverage === 'complete') {
+            persistStoredJortLocal(cacheKey, updated);
+            void persistSharedJortToFirestore(getJortSharedDocId(selectedJortItem), updated);
+          }
         }
       } else if (tr.error) {
         toast({
@@ -4840,6 +5050,7 @@ export default function DashboardPage() {
                     )}
                     {jortArticleData && (
                       <span
+                        title={jortArticleData.coverage === 'complete' && jortArticleData.savedAt ? "Article complet sauvegardé et partagé avec l'équipe" : undefined}
                         className={cn(
                           "inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border",
                           jortArticleData.coverage === 'complete'

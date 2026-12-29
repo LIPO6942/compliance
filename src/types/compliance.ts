@@ -324,6 +324,9 @@ export interface JortArticleFullTextResult {
   officialUrl?: string;
   error?: string;
   continuationCursor?: JortReconstructionCursor;
+  lastCursor?: JortReconstructionCursor;
+  savedAt?: string;
+  savedBy?: string;
 }
 
 export interface NewsSourceDiagnostic {
