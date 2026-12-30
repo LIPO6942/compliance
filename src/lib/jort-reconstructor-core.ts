@@ -1312,6 +1312,42 @@ export async function runJortReconstructionStep(params: {
                 }
             }
         }
+        // When doc starts at a bullet without its article number, probe generic statutory lead-in phrases to step above the bullet!
+        if (!articleNum && /^\s*[-•*]/.test(doc) && withinBudget()) {
+            const bHeadToks = tokWords(doc.slice(0, 90)).filter(w => w.length >= 4 && !STOPS.has(w));
+            if (bHeadToks.length >= 1) {
+                const bw0 = bHeadToks[0];
+                const leadPhrases = isAr ? ['بما يلي', 'كما يلي'] : ['comme suit', 'ci-après'];
+                const leadQs = leadPhrases
+                    .map(lp => sanitizeJortFtsQuery(`"${lp}" "${bw0}"`))
+                    .filter(q => q && !triedB.has(q));
+                if (leadQs.length > 0) {
+                    const rLead = await runBatch(leadQs, [Math.max(1, actualPage - 1), actualPage], lgApi);
+                    for (let li = 0; li < leadQs.length; li++) {
+                        if (rLead[li].ok) triedB.add(leadQs[li]);
+                        const mBack = tryHitsMergeBack(doc, rLead[li].hits);
+                        if (mBack) {
+                            doc = mBack;
+                            const moL = ownHeadRx.exec(doc);
+                            if (moL) await adoptDiscoveredArticleNum(Number(moL[1]), moL.index);
+                            return true;
+                        }
+                        const nBw0 = normalizeJortAlign(bw0).norm.trim();
+                        for (const hl of rLead[li].hits) {
+                            const mBulEnd = /([\s\S]{6,}?)\n+\s*[-•*]\s*([^\s.!؟؛,:()«»"“”\n]+)\s*$/.exec(hl.snip);
+                            if (!mBulEnd) continue;
+                            const nSnEnd = normalizeJortAlign(mBulEnd[2]).norm.trim();
+                            if (nSnEnd.length >= 4 && (nBw0.startsWith(nSnEnd) || nSnEnd.startsWith(nBw0))) {
+                                doc = `${mBulEnd[1].trimEnd()}\n\n${doc.trimStart()}`;
+                                const moL2 = ownHeadRx.exec(doc);
+                                if (moL2) await adoptDiscoveredArticleNum(Number(moL2[1]), moL2.index);
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         const anchH = getUniqueCtxAnchor(doc, true) || getUniqueCtxAnchor(doc, false);
         if (anchH && withinBudget()) {
             const qHeadAnch = `"${headKw}" "${anchH}"`;
@@ -1840,6 +1876,39 @@ export async function runJortReconstructionStep(params: {
             startPhase: 'base' | 'ctx' = 'base',
             persistState = true
         ): Promise<{ status: 'merged' | 'ch' | 'budget' | 'none'; val?: string }> => {
+            const hasBadAfterPunct = (hitsCheck: PublicHit[], candNextPfx: string): boolean => {
+                if (!endsAtPunct || candNextPfx.length < 1) return false;
+                const nTw = normalizeJortAlign(phrase).norm.trim();
+                const nNp = normalizeJortAlign(candNextPfx).norm.trim();
+                if (nTw.length < 3 || nNp.length < 1) return false;
+                for (const h of hitsCheck) {
+                    const nSn = normalizeJortAlign(h.snip).norm;
+                    let pos = nSn.indexOf(nTw);
+                    while (pos >= 0) {
+                        const after = nSn.slice(pos + nTw.length).replace(/^[\s.!؟؛:»«"“”\n•*\-–—]+/, '');
+                        if (after.length >= 1 && (after.startsWith(nNp) || nNp.startsWith(after))) {
+                            return false;
+                        }
+                        pos = nSn.indexOf(nTw, pos + 1);
+                    }
+                }
+                return true;
+            };
+            const segNormForPair = normalizeJortAlign(seg).norm;
+            const buildDisambigQ = (origQ: string, ch: string): string => {
+                if (endsAtPunct && !phrase.includes(' ') && w1 && w1 !== phrase) {
+                    const nPair = normalizeJortAlign(`${w1} ${phrase}`).norm.trim();
+                    if (nPair && segNormForPair.includes(nPair)) {
+                        const qPair = sanitizeJortFtsQuery(`"${w1} ${phrase}" ${pfx}${ch}*`);
+                        if (qPair && qPair !== origQ) return qPair;
+                    }
+                }
+                if (ctxW && !origQ.includes(`"${ctxW}"`)) {
+                    const qCtx = sanitizeJortFtsQuery(`"${ctxW}" ${origQ}`);
+                    if (qCtx && qCtx !== origQ) return qCtx;
+                }
+                return '';
+            };
             const scanPhase = async (cqs: string[], j0: number, phaseTag: 'base' | 'ctx'): Promise<{ status: 'merged' | 'ch' | 'budget' | 'none'; val?: string }> => {
                 for (let j = j0; j < cqs.length; j += 4) {
                     if (!withinBudget()) {
@@ -1849,7 +1918,25 @@ export async function runJortReconstructionStep(params: {
                     const rb = await runDiscBatch(cqs.slice(j, j + 4), pages);
                     for (let idxC = 0; idxC < rb.length; idxC++) {
                         if (!rb[idxC].ok) break;
-                        const hc = rb[idxC].hits;
+                        const ch = alphabet[j + idxC];
+                        const candNextPfx = pfx + ch;
+                        let hc = rb[idxC].hits;
+                        let badAfterPunct = hc.length > 0 ? hasBadAfterPunct(hc, candNextPfx) : false;
+                        const drowned = (hc.length > 0 && badAfterPunct) || (hc.length === 0 && rb[idxC].total >= 20);
+                        if (drowned && withinBudget()) {
+                            const disQ = buildDisambigQ(cqs[j + idxC], ch);
+                            if (disQ) {
+                                const [rDis] = await runDiscBatch([disQ], pages);
+                                if (!rDis.ok) {
+                                    if (persistState) saveDisc(pfx, j + idxC, phaseTag);
+                                    return { status: 'budget' };
+                                }
+                                if (rDis.hits.length > 0) {
+                                    hc = rDis.hits;
+                                    badAfterPunct = hasBadAfterPunct(hc, candNextPfx);
+                                }
+                            }
+                        }
                         if (hc.length > 0) {
                             const cmI = tryHitsMergeFwd(text, hc);
                             if (cmI) {
@@ -1860,30 +1947,6 @@ export async function runJortReconstructionStep(params: {
                             if (bvI) {
                                 nextDiscoverState = undefined;
                                 return { status: 'merged', val: bvI };
-                            }
-                            const ch = alphabet[j + idxC];
-                            const candNextPfx = pfx + ch;
-                            let badAfterPunct = false;
-                            if (endsAtPunct && candNextPfx.length >= 1) {
-                                const nTw = normalizeJortAlign(phrase).norm.trim();
-                                const nNp = normalizeJortAlign(candNextPfx).norm.trim();
-                                if (nTw.length >= 3 && nNp.length >= 1) {
-                                    let matchedAny = false;
-                                    for (const h of hc) {
-                                        const nSn = normalizeJortAlign(h.snip).norm;
-                                        let pos = nSn.indexOf(nTw);
-                                        while (pos >= 0) {
-                                            const after = nSn.slice(pos + nTw.length).replace(/^[\s.!؟؛:»«"“”\n•*\-–—]+/, '');
-                                            if (after.length >= 1 && (after.startsWith(nNp) || nNp.startsWith(after))) {
-                                                matchedAny = true;
-                                                break;
-                                            }
-                                            pos = nSn.indexOf(nTw, pos + 1);
-                                        }
-                                        if (matchedAny) break;
-                                    }
-                                    badAfterPunct = !matchedAny;
-                                }
                             }
                             if (!badAfterPunct && !hitContradictsTailLeft(text, hc, `${phrase} ${candNextPfx}`) && !hitContradictsTailLeft(text, hc, phrase)) {
                                 if (persistState) saveDisc(candNextPfx, 0, 'base');
@@ -1974,6 +2037,8 @@ export async function runJortReconstructionStep(params: {
 
         const runSpecFromHits = async (hitsList: Array<{ hits: PublicHit[] }>, allowForce = false): Promise<string | null> => {
             if ((!isRepeatedZone && !allowForce) || !withinBudget()) return null;
+            const spMemoKey = `__sp:${tailSig}:${curP}`;
+            if (triedF.has(spMemoKey)) return null;
             let specDoc: string | null = null;
             for (const s of hitsList) {
                 const rCand = trimAllowRepeatBeforeSentenceEnd(text, tryHitsMergeFwd(text, s.hits, true));
@@ -2032,6 +2097,7 @@ export async function runJortReconstructionStep(params: {
                 if (!advanced) break;
             }
             if (specDoc && specAdvancedMeaningfully(specDoc)) return specDoc;
+            if (!discIncomplete && !hitRateLimit && withinBudget()) triedF.add(spMemoKey);
             return null;
         };
 
@@ -2044,7 +2110,7 @@ export async function runJortReconstructionStep(params: {
             let probeKey = tailWordsN.length >= 4 ? tailWordsN.slice(-5).join(' ') : '';
             let rawDropLen = 0;
             let alignKeyLen = 0;
-            if (probeKey.length < 22) {
+            if (probeKey.length < 18) {
                 const nCurP = normalizeJortAlign(curP).norm.trim();
                 const mRawP = !/\s$/.test(text) ? /([^\s.!؟؛,:()«»"]+)$/.exec(text) : null;
                 if (mRawP && nCurP.length >= 3 && tailWordsN.length >= 4) {
@@ -2057,7 +2123,9 @@ export async function runJortReconstructionStep(params: {
                     }
                 }
             }
-            if (!probeKey || (rawDropLen === 0 && probeKey.length < 22)) return null;
+            const last2Ctx = tailWordsN.slice(-2).join(' ');
+            const hasSubstantiveCtx = /[:\d%]\s*$/.test(text.trimEnd()) || /[:\d%]|دينار|دنانير|مليم|شهر|شهرا|أشهر|يوم|يوما|عام|سنة|dinar|dinars|mois|jour|jours|an|ans/i.test(last2Ctx);
+            if (!probeKey || (rawDropLen === 0 && probeKey.length < (hasSubstantiveCtx ? 22 : 18))) return null;
             const cutoff = nFullText.length - probeKey.length - 8;
             if (cutoff < 12) return null;
             const prevPos = nFullText.lastIndexOf(probeKey, cutoff);
@@ -2069,10 +2137,9 @@ export async function runJortReconstructionStep(params: {
             const mTerm = /^([\s\S]{4,140}?[.!؟؛])/.exec(sliceAfter);
             if (!mTerm) return null;
             const remSentence = mTerm[1];
-            // Never copy a substantive clause containing colons, numbers, percentages, quotes, or currency/time units from an earlier bullet/clause.
+            // Never copy a substantive clause containing colons, numbers, percentages, quotes, or currency/time units right at the end of the tail.
             // Instead, probe for the diverging word right before ':' or '(' (e.g., "شخص طبيعي:" vs "شخص معنوي:", "physique :" vs "morale :")
             // while verifying left context matches the repeated prefix word-for-word.
-            const hasSubstantiveCtx = /[:\d%]|دينار|دنانير|مليم|شهر|شهرا|أشهر|يوم|يوما|عام|سنة|dinar|dinars|mois|jour|jours|an|ans/i.test(text.slice(-36));
             if (hasSubstantiveCtx || /[:\d%«»"“”]/.test(remSentence)) {
                 const mDivEnd = /^([\s\S]{3,110}?)(?::|\s*\(\d)/.exec(remSentence);
                 if (mDivEnd && withinBudget()) {
@@ -2178,7 +2245,7 @@ export async function runJortReconstructionStep(params: {
                     if (mergedAfter && mergedAfter.length > joined.length + 2) {
                         return mergedAfter;
                     }
-                    if (!hasSubstantiveCtx && probeKey.length >= 22) {
+                    if (!hasSubstantiveCtx && probeKey.length >= 18) {
                         return joined;
                     }
                 }

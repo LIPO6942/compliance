@@ -487,7 +487,7 @@ export default function DashboardPage() {
     router.push('/regulatory-watch');
   };
 
-  const JORT_LOCAL_CACHE_KEY = 'jort_fulltext_cache_v6';
+  const JORT_LOCAL_CACHE_KEY = 'jort_fulltext_cache_v7';
 
   const getJortSharedDocId = (item: NewsItem): string => {
     if (item.jortMeta) {
