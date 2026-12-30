@@ -487,7 +487,8 @@ export default function DashboardPage() {
     router.push('/regulatory-watch');
   };
 
-  const JORT_LOCAL_CACHE_KEY = 'jort_fulltext_cache_v7';
+  const JORT_LOCAL_CACHE_KEY = 'jort_fulltext_cache_v8';
+  const JORT_EXTRACTOR_VERSION = 2;
 
   const getJortSharedDocId = (item: NewsItem): string => {
     if (item.jortMeta) {
@@ -543,11 +544,12 @@ export default function DashboardPage() {
         return;
       }
       const cleanVal: JortArticleFullTextResult = val.coverage === 'complete'
-        ? { ...val, continuationCursor: undefined, lastCursor: undefined }
+        ? { ...val, continuationCursor: undefined, lastCursor: undefined, extractorVersion: JORT_EXTRACTOR_VERSION }
         : {
             ...val,
             continuationCursor: undefined,
             lastCursor: val.lastCursor || val.continuationCursor,
+            extractorVersion: JORT_EXTRACTOR_VERSION,
           };
       parsed[cacheKey] = stripUndefinedDeep(cleanVal);
       const keys = Object.keys(parsed);
@@ -602,6 +604,7 @@ export default function DashboardPage() {
         lastCursor: compactCursor,
         savedAt: new Date().toISOString(),
         savedBy: user?.email || undefined,
+        extractorVersion: JORT_EXTRACTOR_VERSION,
       });
       await setDoc(ref, payload);
     } catch (err) {
@@ -902,8 +905,12 @@ export default function DashboardPage() {
     }
 
     let current: JortArticleFullTextResult | null = null;
-    if (shared && (!localBest || (shared.arabicText?.length || 0) > (localBest.arabicText?.length || 0))) {
-      current = shared;
+    const usableShared =
+      shared && (shared.coverage === 'complete' || (shared.extractorVersion || 0) >= JORT_EXTRACTOR_VERSION)
+        ? shared
+        : null;
+    if (usableShared && (!localBest || (usableShared.arabicText?.length || 0) > (localBest.arabicText?.length || 0))) {
+      current = usableShared;
     } else if (localBest) {
       current = localBest;
     }

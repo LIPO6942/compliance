@@ -292,7 +292,31 @@ function wordSuffixFromEnd(s: string, endPos: number, minChars = 10): string {
     return s.slice(start, endPos).trim();
 }
 
-function repeatsEarlierContinuation(base: string, sub: string, nAdd: string): boolean {
+function tokensEquiv(a: string, b: string): boolean {
+    if (a === b) return true;
+    const sa = a.replace(/ا$/, '');
+    const sc = b.replace(/ا$/, '');
+    if (a.length >= 4 && b.length >= 4 && sa === sc) return true;
+    return AR_NOUN_EQUIV_GROUPS.some(grp => grp.includes(sa) && grp.includes(sc));
+}
+
+function tokenSeqMatches(aStr: string, bStr: string, minToks = 2, maxToks = 6): boolean {
+    const aToks = aStr.trim().split(/\s+/).filter(Boolean);
+    const bToks = bStr.trim().split(/\s+/).filter(Boolean);
+    const n = Math.min(aToks.length, bToks.length, maxToks);
+    if (n < minToks) return false;
+    for (let i = 0; i < n; i++) {
+        if (tokensEquiv(aToks[i], bToks[i])) continue;
+        // Allow truncated last token when `b` (the new snippet addition) is cut mid-word
+        if (i === n - 1 && i === bToks.length - 1 && bToks[i].length >= 2 && aToks[i].startsWith(bToks[i])) {
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+function repeatsEarlierContinuation(base: string, sub: string, nAdd: string, midWordJoin = false): boolean {
     if (sub.length < 4 || nAdd.length < 4) return false;
     const nBase = normalizeJortAlign(base).norm.trimEnd();
     let endOfSub = nBase.length;
@@ -309,16 +333,36 @@ function repeatsEarlierContinuation(base: string, sub: string, nAdd: string): bo
         ? sub
         : wordSuffixFromEnd(nBase, endOfSub, 10);
     if (checkSub.length < 10) return false;
-    const cutoff = endOfSub - checkSub.length - 4;
-    if (cutoff < 15) return false;
-    let pos = nBase.indexOf(checkSub);
-    while (pos !== -1 && pos < cutoff) {
-        const afterEarlier = nBase.slice(pos + checkSub.length).trimStart();
-        const cmpLen = Math.min(nAdd.length, afterEarlier.length);
-        if (cmpLen >= 5 && afterEarlier.slice(0, cmpLen) === nAdd.slice(0, cmpLen)) {
+    const checkMatchesAt = (chk: string, addCmp: string): boolean => {
+        if (chk.length < 10) return false;
+        const cutoff = endOfSub - chk.length - 4;
+        if (cutoff < 15) return false;
+        let pos = nBase.indexOf(chk);
+        while (pos !== -1 && pos < cutoff) {
+            const afterEarlier = nBase.slice(pos + chk.length).trimStart();
+            const cmpLen = Math.min(addCmp.length, afterEarlier.length);
+            if (cmpLen >= 5 && afterEarlier.slice(0, cmpLen) === addCmp.slice(0, cmpLen)) {
+                return true;
+            }
+            if (tokenSeqMatches(afterEarlier, addCmp, 2, 6)) {
+                return true;
+            }
+            pos = nBase.indexOf(chk, pos + 4);
+        }
+        return false;
+    };
+    if (checkMatchesAt(checkSub, nAdd)) return true;
+    // If the overlap split a word mid-token (e.g., "دين" + "ار" vs earlier "دنانير"), also compare the completed word!
+    const lastSpChk = checkSub.lastIndexOf(' ');
+    if (midWordJoin && lastSpChk >= 0) {
+        const droppedTok = checkSub.slice(lastSpChk + 1);
+        const beforeTokEnd = endOfSub - droppedTok.length - 1;
+        const baseChk = lastSpChk >= 10
+            ? checkSub.slice(0, lastSpChk).trimEnd()
+            : (beforeTokEnd > 10 ? wordSuffixFromEnd(nBase, beforeTokEnd, 10) : '');
+        if (droppedTok && baseChk.length >= 10 && checkMatchesAt(baseChk, `${droppedTok}${nAdd}`)) {
             return true;
         }
-        pos = nBase.indexOf(checkSub, pos + 4);
     }
     return false;
 }
@@ -421,7 +465,8 @@ export function mergeJortForwardPro(
         const nTailCheck = normalizeJortAlign(b.slice(-Math.max(48, add.length + 24))).norm.trimEnd();
         const nAdd = normalizeJortAlign(add).norm.trim();
         if (nAdd.length >= 10 && nTailCheck.includes(nAdd)) return null;
-        if (!allowRepeat && repeatsEarlierContinuation(b, subNorm, nAdd)) return null;
+        const midWordJoin = Boolean(b && !/\s$/.test(b) && add && !/^\s/.test(add) && !(rawCut > 0 && /\s/.test(snipText[rawCut - 1])));
+        if (!allowRepeat && repeatsEarlierContinuation(b, subNorm, nAdd, midWordJoin)) return null;
         if (b.endsWith('\n-.') || /\n\s*[-•]\s*\.\s*$/.test(b)) {
             b = b.replace(/\n\s*[-•]\s*\.\s*$/, '\n').trimEnd();
         }
@@ -1055,6 +1100,81 @@ export async function runJortReconstructionStep(params: {
         });
     };
 
+    let deferredSiblingCheck: {
+        sig: string;
+        prevCloseW: string;
+        openerWords: string[];
+        subW: string;
+        preColonPair: string;
+        oldDistW: string;
+        beforeBulletDoc: string;
+        bulletOpenerRaw: string;
+    } | null = null;
+
+    const detectSiblingBulletSkip = (buf: string, rawSnip: string, cand: string): boolean => {
+        if (!cand || cand.length <= buf.length + 2) return false;
+        const added = cand.slice(buf.length);
+        const tailWinB = buf.slice(-700);
+        const tailBullets = [...tailWinB.matchAll(/(?:^|\n)\s*[-•*]\s*([^\n]+)/g)];
+        if (tailBullets.length === 0) return false;
+        const lastBul = tailBullets[tailBullets.length - 1];
+        const lastBulStartInBuf = Math.max(0, buf.length - tailWinB.length) + (lastBul.index ?? 0);
+        const lastBulBody = lastBul[1].trim();
+        // Require the current bullet stub at the tail of `buf` to be short (just opening), preceded by a completed bullet!
+        if (lastBulBody.length > 35 || tailBullets.length < 2) return false;
+        const prevBul = tailBullets[tailBullets.length - 2];
+        const prevBulBody = prevBul[1].trim();
+        if (prevBulBody.length < 55 || !/[.!؟؛]\s*$/.test(prevBulBody)) return false;
+        const prevToks = tokWords(prevBulBody.slice(0, 120));
+        const curStubToks = tokWords(lastBulBody);
+        if (prevToks.length < 4 || curStubToks.length < 1) return false;
+        const fullNewBulRaw = `${lastBulBody}${added}`;
+        const newBulToks = tokWords(fullNewBulRaw.slice(0, 120));
+        if (newBulToks.length < 4) return false;
+        // Must share the same 2-word bullet opener (e.g. "بالنسبة لعقود" / "Pour les contrats")
+        if (normalizeJortAlign(prevToks[0]).norm.trim() !== normalizeJortAlign(newBulToks[0]).norm.trim()) return false;
+        if (normalizeJortAlign(prevToks[1]).norm.trim() !== normalizeJortAlign(newBulToks[1]).norm.trim()) return false;
+        // Find the first diverging word between `prevBul` and `newBul` (e.g. `الفردية` vs `الجماعية`)
+        let divIdx = -1;
+        for (let i = 2; i < Math.min(prevToks.length, newBulToks.length, 7); i++) {
+            if (normalizeJortAlign(prevToks[i]).norm.trim() !== normalizeJortAlign(newBulToks[i]).norm.trim()) {
+                divIdx = i;
+                break;
+            }
+        }
+        if (divIdx < 0) return false;
+        // Check if `rawSnip`'s left context before the bullet marker is short/ambiguous (shared closing sentence!)
+        const mBulInSnip = /[-•*]/.exec(rawSnip);
+        if (!mBulInSnip || mBulInSnip.index > 28) return false;
+        const sig = `__sibok:${prevToks.slice(0, divIdx + 1).join('_')}:${prevBulBody.slice(-18)}`;
+        if (triedF.has(sig)) return false;
+        const closeToks = tokWords(prevBulBody.slice(-45));
+        const prevCloseW = closeToks.length > 0 ? closeToks[closeToks.length - 1] : '';
+        if (prevCloseW.length < 3) return false;
+        const mColonPre = /^([^.!؟؛\n:]{15,110}):/.exec(prevBulBody);
+        let preColonPair = '';
+        let oldDistW = '';
+        if (mColonPre) {
+            const pcToks = tokWords(mColonPre[1]);
+            if (pcToks.length >= 3) {
+                preColonPair = `${pcToks[pcToks.length - 3]} ${pcToks[pcToks.length - 2]}`;
+                oldDistW = pcToks[pcToks.length - 1];
+            }
+        }
+        if (!preColonPair || !oldDistW) return false;
+        deferredSiblingCheck = {
+            sig,
+            prevCloseW,
+            openerWords: prevToks.slice(0, divIdx),
+            subW: prevToks[divIdx],
+            preColonPair,
+            oldDistW,
+            beforeBulletDoc: buf.slice(0, lastBulStartInBuf).trimEnd(),
+            bulletOpenerRaw: prevToks.slice(0, divIdx + 1).join(' '),
+        };
+        return true;
+    };
+
     const tryHitsMergeFwd = (buf: string, hits: PublicHit[], allowRepeat = false): string | null => {
         const sorted = [...hits].sort((a, b) => a.rank - b.rank);
         for (const wantFrOnly of [true, false]) {
@@ -1072,6 +1192,9 @@ export async function runJortReconstructionStep(params: {
                     const addedTrim = cand.trim().slice(buf.trim().length);
                     const hasWordChar = /[A-Za-z0-9\u00C0-\u024F\u0600-\u06FF]/.test(addedTrim);
                     if (addedTrim.length > 2 || (addedTrim.length >= 1 && hasWordChar)) {
+                        if (!allowRepeat && buf === doc && detectSiblingBulletSkip(buf, snC, cand)) {
+                            continue;
+                        }
                         if (!best || cand.trim().length > best.trim().length) best = cand;
                     }
                 }
@@ -1824,6 +1947,8 @@ export async function runJortReconstructionStep(params: {
                 const firstW = mSnB[1];
                 const nFirst = normalizeJortAlign(firstW).norm.trim();
                 if (!nFirst.startsWith(nTokB)) continue;
+                // Never blindly join a repeated sibling bullet opener using only an ambiguous shared closing word (`prevW`)!
+                if (new RegExp(`(?:^|\\n)\\s*[-•*]\\s*${escapeRegExp(firstW)}\\b`).test(beforeBText)) continue;
                 const snWords = tokWords(`${firstW} ${mSnB[2]}`);
                 let divW = '';
                 for (let wi = 2; wi < snWords.length; wi++) {
@@ -2013,6 +2138,9 @@ export async function runJortReconstructionStep(params: {
                     const prevAfter = nTextBase.slice(pos + subProbe.length).trimStart();
                     const cmpL = Math.min(specAddNorm.length, prevAfter.length, 24);
                     if (cmpL >= 6 && specAddNorm.slice(0, cmpL) === prevAfter.slice(0, cmpL)) {
+                        return false;
+                    }
+                    if (tokenSeqMatches(prevAfter, specAddNorm, 2, 6)) {
                         return false;
                     }
                     if (prevAfter.startsWith(probe18)) return false;
@@ -3008,6 +3136,92 @@ export async function runJortReconstructionStep(params: {
             if (recovered) continue;
         }
 
+        // Priority 1.5: if a forward merge tried to jump to a different sibling bullet opener across a short/ambiguous closing sentence,
+        // verify whether the previous bullet's sub-header repeats with a new distinguishing word before `:` (e.g. "شخص طبيعي:" vs "شخص معنوي:")!
+        if (deferredSiblingCheck && withinBudget()) {
+            const sc = deferredSiblingCheck;
+            deferredSiblingCheck = null;
+            const nDocNormSc = normalizeJortAlign(doc).norm;
+            const qSubRep = sanitizeJortFtsQuery(`"${sc.prevCloseW}" "${sc.subW}"`);
+            let foundMissingSibling = false;
+            if (qSubRep) {
+                const [rSubRep] = await runBatch([qSubRep], pages);
+                let sibOk = rSubRep.ok;
+                const nCloseSc = normalizeJortAlign(sc.prevCloseW).norm.trim();
+                const nSubSc = normalizeJortAlign(sc.subW).norm.trim();
+                const subRepeats = rSubRep.hits.some(h => {
+                    const nSn = normalizeJortAlign(h.snip).norm;
+                    const ic = nSn.indexOf(nCloseSc);
+                    return ic >= 0 && nSn.slice(ic + nCloseSc.length).includes(nSubSc);
+                });
+                if (subRepeats && withinBudget()) {
+                    const oldFirstN = normalizeJortAlign(sc.oldDistW[0] || '').norm.trim();
+                    const nPairSc = normalizeJortAlign(sc.preColonPair).norm.trim();
+                    const baseAlSc = isAr ? AR_C1 : FR_CHARS;
+                    const candAlSc = baseAlSc.filter(ch => {
+                        const nCh = normalizeJortAlign(ch).norm.trim();
+                        return nCh && nCh !== oldFirstN;
+                    });
+                    for (let j = 0; j < Math.min(candAlSc.length, 16) && withinBudget() && !foundMissingSibling; j += 4) {
+                        const qsSib = candAlSc.slice(j, j + 4).map(ch => sanitizeJortFtsQuery(`"${sc.preColonPair} ${ch}"*`)).filter(Boolean);
+                        if (qsSib.length === 0) continue;
+                        const rSib = await runBatch(qsSib, pages);
+                        if (rSib.some(x => !x.ok)) sibOk = false;
+                        for (const rs of rSib) {
+                            for (const h of rs.hits) {
+                                const { norm: nSn, endMap: emSn } = normalizeJortAlign(h.snip);
+                                const ip = nSn.indexOf(nPairSc);
+                                if (ip < 0 || emSn.length === 0) continue;
+                                const rawAft = h.snip.slice(emSn[Math.min(emSn.length - 1, ip + nPairSc.length - 1)]);
+                                const mNw = /^\s*([^\s.!؟؛,:()«»"“”\n]+)/.exec(rawAft);
+                                if (!mNw) continue;
+                                const newDistW = mNw[1];
+                                const nNewDist = normalizeJortAlign(newDistW).norm.trim();
+                                if (!nNewDist || nDocNormSc.includes(`${nPairSc} ${nNewDist}`)) continue;
+                                // Verify via `prevCloseW` + `newDistW` that this distinguishing word actually follows the shared closing sentence!
+                                const qVer = sanitizeJortFtsQuery(`"${sc.prevCloseW}" "${newDistW}"`);
+                                if (!qVer || !withinBudget()) continue;
+                                const [rVer] = await runBatch([qVer], pages);
+                                if (!rVer.ok) sibOk = false;
+                                if (rVer.hits.length > 0 && rVer.hits.some(hv => normalizeJortAlign(hv.snip).norm.includes(nCloseSc))) {
+                                    const qFill = sanitizeJortFtsQuery(`"${sc.openerWords[0]} ${sc.openerWords[1]} ${sc.subW}" "${newDistW}"`);
+                                    const rFill = qFill && withinBudget() ? await runBatch([qFill], pages) : [{ hits: [], ok: false, total: 0 }];
+                                    let midSeg = `${sc.preColonPair}${rawAft}`;
+                                    const fillHit = rFill[0].hits.find(hf => normalizeJortAlign(hf.snip).norm.includes(nSubSc));
+                                    if (fillHit) {
+                                        const mfMid = mergeJortForwardPro(fillHit.snip.replace(/^\s*[-•*]\s*/, ''), midSeg, { minChars: 6, minWords: 1 });
+                                        if (mfMid) midSeg = mfMid;
+                                    }
+                                    for (let bk = 0; bk < 4 && !normalizeJortAlign(midSeg).norm.includes(nSubSc) && withinBudget(); bk++) {
+                                        const bcList = buildWalkerCands(midSeg, true).slice(0, 1);
+                                        if (bcList.length === 0) break;
+                                        const [rBk] = await runBatch([bcList[0].q], pages);
+                                        const mBk = tryHitsMergeBack(midSeg, rBk.hits);
+                                        if (mBk && mBk.length > midSeg.length + 2) midSeg = mBk;
+                                        else break;
+                                    }
+                                    const cleanMid = midSeg.replace(/^\s*(?:[.…]+|\S{1,2}\s+)?[-•*]?\s*/, '');
+                                    const mOpStart = new RegExp(`(?:${escapeRegExp(sc.openerWords[0])}\\s+${escapeRegExp(sc.openerWords[1])})`).exec(cleanMid);
+                                    const finalBulBody = mOpStart ? cleanMid.slice(mOpStart.index) : `${sc.bulletOpenerRaw} ${cleanMid}`;
+                                    doc = `${sc.beforeBulletDoc}\n\n• ${finalBulBody}`;
+                                    frontStalled = 0;
+                                    nextDiscoverState = undefined;
+                                    exhaustedDiscTailSig = '';
+                                    foundMissingSibling = true;
+                                    break;
+                                }
+                            }
+                            if (foundMissingSibling) break;
+                        }
+                    }
+                }
+                if (!foundMissingSibling && sibOk && !hitRateLimit && withinBudget()) {
+                    triedF.add(sc.sig);
+                }
+            }
+            if (foundMissingSibling) continue;
+        }
+
         const stepBackwardTailOnce = async (): Promise<boolean> => {
             if (!tailChunk || backStalled >= 2 || !withinBudget()) return false;
             const bcsStep = buildWalkerCands(tailChunk, true, nextSubhdAnchor).filter(x => !triedB.has(x.q));
@@ -3538,6 +3752,7 @@ export function buildJortResultFromCursorClient(cursor: JortReconstructionCursor
     sourceMode: 'public-search-reconstructed';
     officialUrl?: string;
     continuationCursor?: JortReconstructionCursor;
+    lastCursor?: JortReconstructionCursor;
 } {
     const formatted = formatJortCursorForDisplay(cursor);
     const canContinue =

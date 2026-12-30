@@ -327,6 +327,7 @@ export interface JortArticleFullTextResult {
   lastCursor?: JortReconstructionCursor;
   savedAt?: string;
   savedBy?: string;
+  extractorVersion?: number;
 }
 
 export interface NewsSourceDiagnostic {
