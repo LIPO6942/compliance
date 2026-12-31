@@ -307,6 +307,17 @@ export interface JortReconstructionCursor {
   };
   exhaustedDiscTailSig?: string;
   rateLimited?: boolean;
+  pendingSibling?: {
+    sig: string;
+    prevCloseW: string;
+    openerWords: string[];
+    subW: string;
+    preColonPair: string;
+    oldDistW: string;
+    beforeBulletDoc: string;
+    bulletOpenerRaw: string;
+    deferredCand?: string;
+  };
 }
 
 export interface JortArticleFullTextResult {

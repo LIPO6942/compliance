@@ -1100,16 +1100,9 @@ export async function runJortReconstructionStep(params: {
         });
     };
 
-    let deferredSiblingCheck: {
-        sig: string;
-        prevCloseW: string;
-        openerWords: string[];
-        subW: string;
-        preColonPair: string;
-        oldDistW: string;
-        beforeBulletDoc: string;
-        bulletOpenerRaw: string;
-    } | null = null;
+    let deferredSiblingCheck: JortReconstructionCursor['pendingSibling'] | null = c?.pendingSibling
+        ? { ...c.pendingSibling }
+        : null;
 
     const detectSiblingBulletSkip = (buf: string, rawSnip: string, cand: string): boolean => {
         if (!cand || cand.length <= buf.length + 2) return false;
@@ -1146,8 +1139,6 @@ export async function runJortReconstructionStep(params: {
         // Check if `rawSnip`'s left context before the bullet marker is short/ambiguous (shared closing sentence!)
         const mBulInSnip = /[-•*]/.exec(rawSnip);
         if (!mBulInSnip || mBulInSnip.index > 28) return false;
-        const sig = `__sibok:${prevToks.slice(0, divIdx + 1).join('_')}:${prevBulBody.slice(-18)}`;
-        if (triedF.has(sig)) return false;
         const closeToks = tokWords(prevBulBody.slice(-45));
         const prevCloseW = closeToks.length > 0 ? closeToks[closeToks.length - 1] : '';
         if (prevCloseW.length < 3) return false;
@@ -1162,6 +1153,8 @@ export async function runJortReconstructionStep(params: {
             }
         }
         if (!preColonPair || !oldDistW) return false;
+        const sig = `__sibok:${prevToks.slice(0, divIdx + 1).join('_')}:${oldDistW}:${prevBulBody.slice(-18)}`;
+        if (triedF.has(sig)) return false;
         deferredSiblingCheck = {
             sig,
             prevCloseW,
@@ -1171,6 +1164,7 @@ export async function runJortReconstructionStep(params: {
             oldDistW,
             beforeBulletDoc: buf.slice(0, lastBulStartInBuf).trimEnd(),
             bulletOpenerRaw: prevToks.slice(0, divIdx + 1).join(' '),
+            deferredCand: cand,
         };
         return true;
     };
@@ -1561,7 +1555,7 @@ export async function runJortReconstructionStep(params: {
             }
             return res;
         };
-        const noDiscMatch = () => ({ exhausted: !discIncomplete && !hitRateLimit && withinBudget() });
+        const noDiscMatch = () => ({ exhausted: !deferredSiblingCheck && !discIncomplete && !hitRateLimit && withinBudget() });
         const seg = text.slice(-95);
         const nDocFull = normalizeJortAlign(text).norm;
         const tailRepWords = nDocFull.slice(-26).trim().split(/\s+/).filter(Boolean);
@@ -1947,8 +1941,6 @@ export async function runJortReconstructionStep(params: {
                 const firstW = mSnB[1];
                 const nFirst = normalizeJortAlign(firstW).norm.trim();
                 if (!nFirst.startsWith(nTokB)) continue;
-                // Never blindly join a repeated sibling bullet opener using only an ambiguous shared closing word (`prevW`)!
-                if (new RegExp(`(?:^|\\n)\\s*[-•*]\\s*${escapeRegExp(firstW)}\\b`).test(beforeBText)) continue;
                 const snWords = tokWords(`${firstW} ${mSnB[2]}`);
                 let divW = '';
                 for (let wi = 2; wi < snWords.length; wi++) {
@@ -1983,7 +1975,12 @@ export async function runJortReconstructionStep(params: {
                     const joined = hasLeadingBullet
                         ? `${preJoined.trimEnd()}\n\n• ${body}`
                         : `${text.slice(0, text.length - tokAfterB.length)}${body}`;
-                    if (joined.trim().length > text.trim().length + 4) return joined;
+                    if (joined.trim().length > text.trim().length + 4) {
+                        if (new RegExp(`(?:^|\\n)\\s*[-•*]\\s*${escapeRegExp(firstW)}\\b`).test(beforeBText) && detectSiblingBulletSkip(text, snRaw, joined)) {
+                            return null;
+                        }
+                        return joined;
+                    }
                 }
             }
             return null;
@@ -2073,6 +2070,10 @@ export async function runJortReconstructionStep(params: {
                                 nextDiscoverState = undefined;
                                 return { status: 'merged', val: bvI };
                             }
+                            if (deferredSiblingCheck) {
+                                if (persistState) saveDisc(pfx, j + idxC, phaseTag);
+                                return { status: 'budget' };
+                            }
                             if (!badAfterPunct && !hitContradictsTailLeft(text, hc, `${phrase} ${candNextPfx}`) && !hitContradictsTailLeft(text, hc, phrase)) {
                                 if (persistState) saveDisc(candNextPfx, 0, 'base');
                                 return { status: 'ch', val: ch };
@@ -2156,7 +2157,7 @@ export async function runJortReconstructionStep(params: {
         };
 
         const specAdvancedMeaningfully = (candidate: string): boolean => {
-            if (candidate.length < text.length + 35) return false;
+            if (candidate.length < text.length + 18) return false;
             const added = candidate.slice(text.length);
             if (/[.!؟؛]\s*\n+\s*[-•*]/.test(added)) return false;
             if (!specDivergesFromText(candidate)) return false;
@@ -2168,17 +2169,26 @@ export async function runJortReconstructionStep(params: {
             const spMemoKey = `__sp:${tailSig}:${curP}`;
             if (triedF.has(spMemoKey)) return null;
             let specDoc: string | null = null;
+            let specLeadSnip = '';
             for (const s of hitsList) {
-                const rCand = trimAllowRepeatBeforeSentenceEnd(text, tryHitsMergeFwd(text, s.hits, true));
-                if (rCand && rCand.length > text.length + 3) {
-                    specDoc = rCand;
-                    break;
+                for (const hsOne of s.hits) {
+                    const rCand = trimAllowRepeatBeforeSentenceEnd(text, tryHitsMergeFwd(text, [hsOne], true));
+                    if (rCand && rCand.length > text.length + 3) {
+                        specDoc = rCand;
+                        specLeadSnip = hsOne.snip;
+                        break;
+                    }
                 }
+                if (specDoc) break;
             }
             if (!specDoc) return null;
+            const acceptSpec = (cand: string): string | null => {
+                if (detectSiblingBulletSkip(text, specLeadSnip, cand)) return null;
+                return cand;
+            };
             const triedSpecQ = new Set<string>();
             for (let hop = 0; specDoc && hop < 6 && withinBudget(); hop++) {
-                if (hop >= 1 && specDivergesFromText(specDoc)) return specDoc;
+                if (hop >= 1 && specDivergesFromText(specDoc)) return acceptSpec(specDoc);
                 const spAnchors = getUniqueCtxAnchors(specDoc, false, 3);
                 const spWords = tokWords(specDoc.slice(-90));
                 const spCands: string[] = [];
@@ -2217,14 +2227,14 @@ export async function runJortReconstructionStep(params: {
                         if (nxtC && nxtC.length > specDoc.length + 2) {
                             specDoc = nxtC;
                             advanced = true;
-                            if (specDivergesFromText(specDoc)) return specDoc;
+                            if (specDivergesFromText(specDoc)) return acceptSpec(specDoc);
                             break;
                         }
                     }
                 }
                 if (!advanced) break;
             }
-            if (specDoc && specAdvancedMeaningfully(specDoc)) return specDoc;
+            if (specDoc && specAdvancedMeaningfully(specDoc)) return acceptSpec(specDoc);
             if (!discIncomplete && !hitRateLimit && withinBudget()) triedF.add(spMemoKey);
             return null;
         };
@@ -3162,11 +3172,23 @@ export async function runJortReconstructionStep(params: {
                         const nCh = normalizeJortAlign(ch).norm.trim();
                         return nCh && nCh !== oldFirstN;
                     });
-                    for (let j = 0; j < Math.min(candAlSc.length, 16) && withinBudget() && !foundMissingSibling; j += 4) {
+                    let allSibBatchesDone = true;
+                    for (let j = 0; j < Math.min(candAlSc.length, 16) && !foundMissingSibling; j += 4) {
+                        const sibPartKey = `__sibp:${sc.sig}:${j}`;
+                        if (triedF.has(sibPartKey)) continue;
+                        if (!withinBudget()) {
+                            allSibBatchesDone = false;
+                            break;
+                        }
                         const qsSib = candAlSc.slice(j, j + 4).map(ch => sanitizeJortFtsQuery(`"${sc.preColonPair} ${ch}"*`)).filter(Boolean);
                         if (qsSib.length === 0) continue;
                         const rSib = await runBatch(qsSib, pages);
-                        if (rSib.some(x => !x.ok)) sibOk = false;
+                        if (rSib.every(x => x.ok) && !hitRateLimit) {
+                            triedF.add(sibPartKey);
+                        } else {
+                            sibOk = false;
+                            allSibBatchesDone = false;
+                        }
                         for (const rs of rSib) {
                             for (const h of rs.hits) {
                                 const { norm: nSn, endMap: emSn } = normalizeJortAlign(h.snip);
@@ -3180,9 +3202,10 @@ export async function runJortReconstructionStep(params: {
                                 if (!nNewDist || nDocNormSc.includes(`${nPairSc} ${nNewDist}`)) continue;
                                 // Verify via `prevCloseW` + `newDistW` that this distinguishing word actually follows the shared closing sentence!
                                 const qVer = sanitizeJortFtsQuery(`"${sc.prevCloseW}" "${newDistW}"`);
-                                if (!qVer || !withinBudget()) continue;
+                                if (!qVer) continue;
+                                if (!withinBudget()) { sibOk = false; allSibBatchesDone = false; break; }
                                 const [rVer] = await runBatch([qVer], pages);
-                                if (!rVer.ok) sibOk = false;
+                                if (!rVer.ok) { sibOk = false; allSibBatchesDone = false; }
                                 if (rVer.hits.length > 0 && rVer.hits.some(hv => normalizeJortAlign(hv.snip).norm.includes(nCloseSc))) {
                                     const qFill = sanitizeJortFtsQuery(`"${sc.openerWords[0]} ${sc.openerWords[1]} ${sc.subW}" "${newDistW}"`);
                                     const rFill = qFill && withinBudget() ? await runBatch([qFill], pages) : [{ hits: [], ok: false, total: 0 }];
@@ -3211,12 +3234,37 @@ export async function runJortReconstructionStep(params: {
                                     break;
                                 }
                             }
-                            if (foundMissingSibling) break;
+                            if (foundMissingSibling || !allSibBatchesDone) break;
                         }
                     }
-                }
-                if (!foundMissingSibling && sibOk && !hitRateLimit && withinBudget()) {
+                    if (!foundMissingSibling && allSibBatchesDone && sibOk && !hitRateLimit) {
+                        triedF.add(sc.sig);
+                        if (sc.deferredCand && sc.deferredCand.trim().length > doc.trim().length + 2) {
+                            doc = sc.deferredCand;
+                            frontStalled = 0;
+                            nextDiscoverState = undefined;
+                            exhaustedDiscTailSig = '';
+                            continue;
+                        }
+                    } else if (!foundMissingSibling && (!allSibBatchesDone || !sibOk || hitRateLimit)) {
+                        // Preserve sibling verification across chunk boundaries instead of losing `sc`
+                        deferredSiblingCheck = sc;
+                        exhaustedDiscTailSig = '';
+                        break;
+                    }
+                } else if (rSubRep.ok && !hitRateLimit) {
                     triedF.add(sc.sig);
+                    if (sc.deferredCand && sc.deferredCand.trim().length > doc.trim().length + 2) {
+                        doc = sc.deferredCand;
+                        frontStalled = 0;
+                        nextDiscoverState = undefined;
+                        exhaustedDiscTailSig = '';
+                        continue;
+                    }
+                } else {
+                    deferredSiblingCheck = sc;
+                    exhaustedDiscTailSig = '';
+                    break;
                 }
             }
             if (foundMissingSibling) continue;
@@ -3686,6 +3734,7 @@ export async function runJortReconstructionStep(params: {
         discoverState: nextDiscoverState,
         exhaustedDiscTailSig: exhaustedDiscTailSig || undefined,
         rateLimited: hitRateLimit || (totalStepFailed > 0 && totalStepOk === 0) || undefined,
+        pendingSibling: (!reachedEnd && deferredSiblingCheck) ? deferredSiblingCheck : undefined,
     };
 }
 
