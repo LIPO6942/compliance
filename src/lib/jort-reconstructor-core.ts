@@ -316,43 +316,84 @@ function tokenSeqMatches(aStr: string, bStr: string, minToks = 2, maxToks = 6): 
     return true;
 }
 
+function findEquivSeqEnds(haystack: string, needle: string, maxStart: number): number[] {
+    const ends: number[] = [];
+    const seen = new Set<number>();
+    const addEnd = (endIdx: number) => {
+        if (!seen.has(endIdx)) {
+            seen.add(endIdx);
+            ends.push(endIdx);
+        }
+    };
+    let pos = haystack.indexOf(needle);
+    while (pos !== -1 && pos < maxStart) {
+        addEnd(pos + needle.length);
+        pos = haystack.indexOf(needle, pos + 4);
+    }
+    const nToks = needle.trim().split(/\s+/).filter(Boolean);
+    if (nToks.length >= 2) {
+        const sliceH = haystack.slice(0, Math.min(haystack.length, maxStart + needle.length + 24));
+        const hToks: Array<{ tok: string; start: number; end: number }> = [];
+        const rx = /\S+/g;
+        let m: RegExpExecArray | null;
+        while ((m = rx.exec(sliceH)) !== null) {
+            hToks.push({ tok: m[0], start: m.index, end: m.index + m[0].length });
+        }
+        for (let i = 0; i <= hToks.length - nToks.length; i++) {
+            if (hToks[i].start >= maxStart) break;
+            let ok = true;
+            for (let j = 0; j < nToks.length; j++) {
+                const ht = hToks[i + j].tok;
+                const nt = nToks[j];
+                if (tokensEquiv(ht, nt)) continue;
+                if (j === 0 && nToks.length >= 3 && nt.length >= 2 && ht.endsWith(nt)) continue;
+                ok = false;
+                break;
+            }
+            if (ok) addEnd(hToks[i + nToks.length - 1].end);
+        }
+    }
+    return ends;
+}
+
 function repeatsEarlierContinuation(base: string, sub: string, nAdd: string, midWordJoin = false): boolean {
-    if (sub.length < 4 || nAdd.length < 4) return false;
+    if (!nAdd) return false;
     const nBase = normalizeJortAlign(base).norm.trimEnd();
     let endOfSub = nBase.length;
-    if (!nBase.endsWith(sub)) {
+    if (!sub || !nBase.endsWith(sub)) {
         const lsp = nBase.lastIndexOf(' ');
-        if (lsp > 10 && nBase.slice(0, lsp).endsWith(sub)) {
+        if (sub && lsp > 10 && nBase.slice(0, lsp).endsWith(sub)) {
             endOfSub = lsp;
-        } else {
+        } else if (sub) {
             const rIdx = nBase.lastIndexOf(sub, Math.max(0, nBase.length - 40));
             if (rIdx >= 0) endOfSub = rIdx + sub.length;
         }
     }
     const checkSub = sub.length >= 16
         ? sub
-        : wordSuffixFromEnd(nBase, endOfSub, 10);
+        : wordSuffixFromEnd(nBase, endOfSub, 14);
     if (checkSub.length < 10) return false;
-    const checkMatchesAt = (chk: string, addCmp: string): boolean => {
-        if (chk.length < 10) return false;
-        const cutoff = endOfSub - chk.length - 4;
+    const checkMatchesAt = (chk: string, addCmp: string, matchEndPos: number): boolean => {
+        if (chk.length < 10 || addCmp.length < 3) return false;
+        const cutoff = matchEndPos - chk.length - 4;
         if (cutoff < 15) return false;
-        let pos = nBase.indexOf(chk);
-        while (pos !== -1 && pos < cutoff) {
-            const afterEarlier = nBase.slice(pos + chk.length).trimStart();
+        for (const endIdx of findEquivSeqEnds(nBase, chk, cutoff)) {
+            const afterEarlier = nBase.slice(endIdx).trimStart();
             const cmpLen = Math.min(addCmp.length, afterEarlier.length);
             if (cmpLen >= 5 && afterEarlier.slice(0, cmpLen) === addCmp.slice(0, cmpLen)) {
+                return true;
+            }
+            if (addCmp.length >= 3 && chk.length >= 16 && afterEarlier.startsWith(addCmp)) {
                 return true;
             }
             if (tokenSeqMatches(afterEarlier, addCmp, 2, 6)) {
                 return true;
             }
-            pos = nBase.indexOf(chk, pos + 4);
         }
         return false;
     };
-    if (checkMatchesAt(checkSub, nAdd)) return true;
-    // If the overlap split a word mid-token (e.g., "دين" + "ار" vs earlier "دنانير"), also compare the completed word!
+    if (checkMatchesAt(checkSub, nAdd, endOfSub)) return true;
+    // If the overlap split a word mid-token (e.g., "دين" + "ار" vs earlier "دنانير", or "ت" + "أم" vs "تأمين"), also compare the completed word!
     const lastSpChk = checkSub.lastIndexOf(' ');
     if (midWordJoin && lastSpChk >= 0) {
         const droppedTok = checkSub.slice(lastSpChk + 1);
@@ -360,7 +401,7 @@ function repeatsEarlierContinuation(base: string, sub: string, nAdd: string, mid
         const baseChk = lastSpChk >= 10
             ? checkSub.slice(0, lastSpChk).trimEnd()
             : (beforeTokEnd > 10 ? wordSuffixFromEnd(nBase, beforeTokEnd, 10) : '');
-        if (droppedTok && baseChk.length >= 10 && checkMatchesAt(baseChk, `${droppedTok}${nAdd}`)) {
+        if (droppedTok && baseChk.length >= 10 && checkMatchesAt(baseChk, `${droppedTok}${nAdd}`, beforeTokEnd)) {
             return true;
         }
     }
@@ -564,7 +605,8 @@ export function mergeJortForwardPro(
                                         rest = rest.slice(1);
                                     }
                                     if (violatesLawYearPlausibility(rawDocWithoutPartial, rest)) continue;
-                                    if (!allowRepeat && repeatsEarlierContinuation(rawDocWithoutPartial, sub, normalizeJortAlign(rest).norm.trim())) continue;
+                                    const pass2MidWord = Boolean(rawDocWithoutPartial && !/\s$/.test(rawDocWithoutPartial) && rest && !/^\s/.test(rest));
+                                    if (!allowRepeat && repeatsEarlierContinuation(rawDocWithoutPartial, sub, normalizeJortAlign(rest).norm.trim(), pass2MidWord)) continue;
                                     return rawDocWithoutPartial + rest;
                                 }
                             }
@@ -2045,9 +2087,13 @@ export async function runJortReconstructionStep(params: {
                         let hc = rb[idxC].hits;
                         let badAfterPunct = hc.length > 0 ? hasBadAfterPunct(hc, candNextPfx) : false;
                         const drowned = (hc.length > 0 && badAfterPunct) || (hc.length === 0 && rb[idxC].total >= 20);
-                        if (drowned && withinBudget()) {
+                        if (drowned) {
                             const disQ = buildDisambigQ(cqs[j + idxC], ch);
                             if (disQ) {
+                                if (!withinBudget()) {
+                                    if (persistState) saveDisc(pfx, j + idxC, phaseTag);
+                                    return { status: 'budget' };
+                                }
                                 const [rDis] = await runDiscBatch([disQ], pages);
                                 if (!rDis.ok) {
                                     if (persistState) saveDisc(pfx, j + idxC, phaseTag);
@@ -2129,14 +2175,13 @@ export async function runJortReconstructionStep(params: {
         const specDivergesFromText = (candidate: string): boolean => {
             const specAddNorm = normalizeJortAlign(candidate.slice(text.length)).norm.trim();
             if (specAddNorm.length < 10) return false;
-            const nTextBase = normalizeJortAlign(text).norm;
+            const nTextBase = normalizeJortAlign(text).norm.trimEnd();
             const probe18 = specAddNorm.slice(0, Math.min(22, specAddNorm.length));
-            const subProbe = normalizeJortAlign(text.slice(-26)).norm.trim();
+            const subProbe = wordSuffixFromEnd(nTextBase, nTextBase.length, 10);
             if (subProbe.length >= 8) {
-                let pos = nTextBase.indexOf(subProbe);
                 const cutoff = nTextBase.length - subProbe.length - 4;
-                while (pos !== -1 && pos < cutoff) {
-                    const prevAfter = nTextBase.slice(pos + subProbe.length).trimStart();
+                for (const endIdx of findEquivSeqEnds(nTextBase, subProbe, cutoff)) {
+                    const prevAfter = nTextBase.slice(endIdx).trimStart();
                     const cmpL = Math.min(specAddNorm.length, prevAfter.length, 24);
                     if (cmpL >= 6 && specAddNorm.slice(0, cmpL) === prevAfter.slice(0, cmpL)) {
                         return false;
@@ -2145,13 +2190,24 @@ export async function runJortReconstructionStep(params: {
                         return false;
                     }
                     if (prevAfter.startsWith(probe18)) return false;
-                    pos = nTextBase.indexOf(subProbe, pos + 4);
                 }
             }
             const lastToksAdded = specAddNorm.split(/\s+/).filter(Boolean);
             if (lastToksAdded.length >= 2) {
                 const endPair = lastToksAdded.slice(-2).join(' ');
-                if (!nTextBase.includes(endPair)) return true;
+                if (nTextBase.includes(endPair)) return false;
+                if (findEquivSeqEnds(nTextBase, endPair, nTextBase.length).length > 0) return false;
+                const lastT = lastToksAdded[lastToksAdded.length - 1];
+                const prevT = lastToksAdded[lastToksAdded.length - 2];
+                if (lastT.length >= 2) {
+                    const baseToks = nTextBase.split(/\s+/).filter(Boolean);
+                    for (let bi = 0; bi < baseToks.length - 1; bi++) {
+                        if (tokensEquiv(baseToks[bi], prevT) && baseToks[bi + 1].startsWith(lastT)) {
+                            return false;
+                        }
+                    }
+                }
+                return true;
             }
             return false;
         };
@@ -2170,10 +2226,18 @@ export async function runJortReconstructionStep(params: {
             if (triedF.has(spMemoKey)) return null;
             let specDoc: string | null = null;
             let specLeadSnip = '';
+            const nTextLenEnd = normalizeJortAlign(text).norm.trimEnd();
+            const textSubEnd = wordSuffixFromEnd(nTextLenEnd, nTextLenEnd.length, 10);
             for (const s of hitsList) {
                 for (const hsOne of s.hits) {
                     const rCand = trimAllowRepeatBeforeSentenceEnd(text, tryHitsMergeFwd(text, [hsOne], true));
                     if (rCand && rCand.length > text.length + 3) {
+                        const rAddNorm = normalizeJortAlign(rCand.slice(text.length)).norm.trim();
+                        const rMid = Boolean(text && !/\s$/.test(text) && rCand[text.length] && !/\s/.test(rCand[text.length]));
+                        const isAmtUnitRepeat =
+                            /[:\d%]|دينار|دنانير|مليم|شهر|شهرا|أشهر|يوم|يوما|عام|سنة|dinar|dinars|mois|jour|jours|an|ans/i.test(textSubEnd) &&
+                            repeatsEarlierContinuation(text, textSubEnd, rAddNorm, rMid);
+                        if (isAmtUnitRepeat) continue;
                         specDoc = rCand;
                         specLeadSnip = hsOne.snip;
                         break;
@@ -2796,9 +2860,16 @@ export async function runJortReconstructionStep(params: {
         }
 
         // Extend 3 -> 4 chars (`شهر` -> `شهرا`), then jump into next word if `curP` is part of an earlier repeated phrase (`"(12) شهرا"`)
-        if (curP.length === 3 && withinBudget()) {
+        const f4DoneKey = `__f4n:${tailSig}:${curP}`;
+        if (curP.length === 3 && !triedF.has(f4DoneKey) && withinBudget()) {
             const f4 = await findChResumable(curP, isAr ? AR_C_NEXT : FR_CHARS, idxStart, true, phaseStart);
             if (f4.status === 'merged') return { text: f4.val!, exhausted: false };
+            if (f4.status === 'budget') return { exhausted: false };
+            if (f4.status === 'none' && !discIncomplete && !hitRateLimit && withinBudget()) {
+                triedF.add(f4DoneKey);
+                idxStart = 0;
+                phaseStart = 'base';
+            }
             if (f4.status === 'ch' && withinBudget()) {
                 curP += f4.val!;
                 idxStart = 0;
@@ -2822,10 +2893,28 @@ export async function runJortReconstructionStep(params: {
         }
 
         if (isAr && isRepeatedZone && curP.length === 3 && withinBudget()) {
-            const fNextW = await findChResumable(`${curP} `, AR_C1, 0, false, 'base', false);
-            if (fNextW.status === 'merged') return { text: fNextW.val!, exhausted: false };
-            if (fNextW.status === 'ch' && withinBudget()) {
-                let curP2 = fNextW.val!;
+            let foundNextCh = '';
+            for (let j = 0; j < AR_C1.length && withinBudget(); j += 4) {
+                const fnwKey = `__fnw:${tailSig}:${curP}:${j}`;
+                if (triedF.has(fnwKey)) continue;
+                const sliceCh = AR_C1.slice(j, j + 4);
+                const rFnw = await runDiscBatch(sliceCh.map(ch => `"${phrase} ${curP} ${ch}"*`), pages);
+                if (rFnw.every(x => x.ok) && !hitRateLimit) triedF.add(fnwKey);
+                for (let ci = 0; ci < rFnw.length; ci++) {
+                    if (!rFnw[ci].ok || rFnw[ci].hits.length === 0) continue;
+                    const cm = tryHitsMergeFwd(text, rFnw[ci].hits);
+                    if (cm) { nextDiscoverState = undefined; return { text: cm, exhausted: false }; }
+                    if (!hitContradictsTailLeft(text, rFnw[ci].hits, `${phrase} ${curP}`)) {
+                        foundNextCh = sliceCh[ci];
+                        break;
+                    }
+                }
+                if (foundNextCh) break;
+                if (rFnw.some(x => !x.ok) || hitRateLimit) return { exhausted: false };
+            }
+            if (!foundNextCh && !withinBudget()) return { exhausted: false };
+            if (foundNextCh && withinBudget()) {
+                let curP2 = foundNextCh;
                 const rNw1 = await runDiscBatch([`"${curP} ${curP2}"*`, `"${phrase} ${curP} ${curP2}"*`], pages);
                 for (const r of rNw1) {
                     const cm = tryHitsMergeFwd(text, r.hits);
@@ -3225,29 +3314,69 @@ export async function runJortReconstructionStep(params: {
                                 if (rVer.hits.length > 0 && rVer.hits.some(hv => normalizeJortAlign(hv.snip).norm.includes(nCloseSc))) {
                                     const qFill = sanitizeJortFtsQuery(`"${sc.openerWords[0]} ${sc.openerWords[1]} ${sc.subW}" "${newDistW}"`);
                                     const rFill = qFill && withinBudget() ? await runBatch([qFill], pages) : [{ hits: [], ok: false, total: 0 }];
+                                    let allFillOk = !qFill || Boolean(rFill[0].ok);
                                     let midSeg = `${sc.preColonPair}${rawAft}`;
                                     const fillHit = rFill[0].hits.find(hf => normalizeJortAlign(hf.snip).norm.includes(nSubSc));
                                     if (fillHit) {
                                         const mfMid = mergeJortForwardPro(fillHit.snip.replace(/^\s*[-•*]\s*/, ''), midSeg, { minChars: 6, minWords: 1 });
                                         if (mfMid) midSeg = mfMid;
                                     }
-                                    for (let bk = 0; bk < 4 && !normalizeJortAlign(midSeg).norm.includes(nSubSc) && withinBudget(); bk++) {
-                                        const bcList = buildWalkerCands(midSeg, true).slice(0, 1);
+                                    const nOp2 = normalizeJortAlign(`${sc.openerWords[0]} ${sc.openerWords[1]}`).norm.trim();
+                                    const midHasSub = () => normalizeJortAlign(midSeg).norm.includes(nSubSc);
+                                    for (let bk = 0; bk < 6 && !midHasSub() && withinBudget(); bk++) {
+                                        const bcList = buildWalkerCands(midSeg, true).slice(0, 2);
                                         if (bcList.length === 0) break;
-                                        const [rBk] = await runBatch([bcList[0].q], pages);
-                                        const mBk = tryHitsMergeBack(midSeg, rBk.hits);
+                                        let mBk: string | null = null;
+                                        const candQs = [bcList[0].q, bcList[0].fb, bcList[1]?.q].filter((q): q is string => Boolean(q));
+                                        for (const qBk of candQs) {
+                                            if (!withinBudget()) { allFillOk = false; break; }
+                                            const [rBk] = await runBatch([qBk], pages);
+                                            if (!rBk.ok) allFillOk = false;
+                                            mBk = tryHitsMergeBack(midSeg, rBk.hits);
+                                            if (mBk && mBk.length > midSeg.length + 2) break;
+                                            mBk = null;
+                                        }
                                         if (mBk && mBk.length > midSeg.length + 2) midSeg = mBk;
                                         else break;
                                     }
                                     const cleanMid = midSeg.replace(/^\s*(?:[.…]+|\S{1,2}\s+)?[-•*]?\s*/, '');
-                                    const mOpStart = new RegExp(`(?:${escapeRegExp(sc.openerWords[0])}\\s+${escapeRegExp(sc.openerWords[1])})`).exec(cleanMid);
-                                    const finalBulBody = mOpStart ? cleanMid.slice(mOpStart.index) : `${sc.bulletOpenerRaw} ${cleanMid}`;
-                                    doc = `${sc.beforeBulletDoc}\n\n• ${finalBulBody}`;
-                                    frontStalled = 0;
-                                    nextDiscoverState = undefined;
-                                    exhaustedDiscTailSig = '';
-                                    foundMissingSibling = true;
-                                    break;
+                                    const { norm: nCleanMid, startMap: smCleanMid } = normalizeJortAlign(cleanMid);
+                                    const nOpToks = sc.openerWords.map(w => normalizeJortAlign(w).norm.trim()).filter(Boolean);
+                                    const opIdxN = nOp2 ? nCleanMid.indexOf(nOp2) : -1;
+                                    const subIdxN = nSubSc ? nCleanMid.indexOf(nSubSc) : -1;
+                                    const subRawStart = (subIdxN >= 0 && subIdxN < smCleanMid.length) ? smCleanMid[subIdxN] : -1;
+                                    let finalBulBody: string | null = null;
+                                    if (opIdxN >= 0 && opIdxN < smCleanMid.length && subIdxN >= opIdxN) {
+                                        finalBulBody = cleanMid.slice(smCleanMid[opIdxN]);
+                                    } else if (subIdxN >= 0 && subIdxN <= 4 && subRawStart >= 0) {
+                                        finalBulBody = `${sc.openerWords.join(' ')} ${cleanMid.slice(subRawStart)}`;
+                                    } else if (subIdxN > 4 && subRawStart >= 0) {
+                                        const preSubToks = nCleanMid.slice(0, subIdxN).trim().split(/\s+/).filter(Boolean);
+                                        const matchOpIdx = preSubToks.length > 0 ? nOpToks.indexOf(preSubToks[0]) : -1;
+                                        if (preSubToks.length === 0) {
+                                            finalBulBody = `${sc.openerWords.join(' ')} ${cleanMid.slice(subRawStart)}`;
+                                        } else if (matchOpIdx >= 0) {
+                                            const pfx = sc.openerWords.slice(0, matchOpIdx).join(' ');
+                                            finalBulBody = pfx ? `${pfx} ${cleanMid}` : cleanMid;
+                                        } else if (preSubToks[0].length >= 2 && nOpToks.some(t => t.endsWith(preSubToks[0]))) {
+                                            const endIdx = nOpToks.findIndex(t => t.endsWith(preSubToks[0]));
+                                            const afterToks = cleanMid.trim().split(/\s+/).slice(1).join(' ');
+                                            finalBulBody = `${sc.openerWords.slice(0, endIdx + 1).join(' ')} ${afterToks}`;
+                                        }
+                                    }
+                                    if (finalBulBody) {
+                                        doc = `${sc.beforeBulletDoc}\n\n• ${finalBulBody}`;
+                                        frontStalled = 0;
+                                        nextDiscoverState = undefined;
+                                        exhaustedDiscTailSig = '';
+                                        foundMissingSibling = true;
+                                        break;
+                                    }
+                                    if (!allFillOk || hitRateLimit || !withinBudget()) {
+                                        sibOk = false;
+                                        allSibBatchesDone = false;
+                                        break;
+                                    }
                                 }
                             }
                             if (foundMissingSibling || !allSibBatchesDone) break;
