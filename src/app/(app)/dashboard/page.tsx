@@ -2704,18 +2704,44 @@ export default function DashboardPage() {
                       </div>
                     )}
                   </div>
-                  <h4
-                    dir="auto"
-                    className="text-xs sm:text-sm font-bold text-white leading-snug line-clamp-2 sm:line-clamp-none pr-5 lg:pr-0"
-                    title={isInsuranceItem(activeFlash) ? "Texte officiel prioritaire - Secteur Assurances" : undefined}
-                  >
-                    {showOriginalTitle && activeFlash.originalTitle ? activeFlash.originalTitle : activeFlash.title}
-                  </h4>
-                  {(showOriginalTitle && activeFlash.originalDescription ? activeFlash.originalDescription : activeFlash.description) && (
-                    <p dir="auto" className="hidden sm:block text-xs text-rose-100/75 line-clamp-2 leading-relaxed">
-                      {showOriginalTitle && activeFlash.originalDescription ? activeFlash.originalDescription : activeFlash.description}
-                    </p>
-                  )}
+                  {(() => {
+                    const rawBannerTitle = showOriginalTitle && activeFlash.originalTitle ? activeFlash.originalTitle : activeFlash.title;
+                    const rawBannerDesc = showOriginalTitle && activeFlash.originalDescription ? activeFlash.originalDescription : activeFlash.description;
+                    const jortTitleParts = activeFlash.source === 'JORT'
+                      ? rawBannerTitle.match(/^(JORT\s+[^—]+?)\s+—\s+([^:]+?)\s*:\s*([\s\S]+)$/)
+                      : null;
+                    const normBannerBody = jortTitleParts ? jortTitleParts[3].replace(/\s+/g, ' ').trim() : '';
+                    const normBannerDesc = (rawBannerDesc || '').replace(/\s+/g, ' ').trim();
+                    const isRedundantJortDesc = Boolean(
+                      jortTitleParts
+                      && normBannerDesc
+                      && (normBannerDesc === normBannerBody || normBannerBody.startsWith(normBannerDesc))
+                    );
+                    return (
+                      <>
+                        <h4
+                          dir="auto"
+                          className="text-xs sm:text-sm font-bold text-white leading-snug line-clamp-2 sm:line-clamp-none pr-5 lg:pr-0"
+                          title={isInsuranceItem(activeFlash) ? "Texte officiel prioritaire - Secteur Assurances" : undefined}
+                        >
+                          {jortTitleParts ? (
+                            <>
+                              <bdi dir="ltr" className="text-rose-200/90">{jortTitleParts[1]}</bdi>
+                              <span className="mx-1.5 text-rose-200/60">—</span>
+                              <bdi dir="auto">{jortTitleParts[2].trim()}</bdi>
+                              <span className="mx-1 text-rose-200/60">:</span>
+                              <bdi dir="auto">{jortTitleParts[3].trim()}</bdi>
+                            </>
+                          ) : rawBannerTitle}
+                        </h4>
+                        {rawBannerDesc && !isRedundantJortDesc && (
+                          <p dir="auto" className="hidden sm:block text-xs text-rose-100/75 line-clamp-2 leading-relaxed">
+                            {rawBannerDesc}
+                          </p>
+                        )}
+                      </>
+                    );
+                  })()}
                   {activeFlash.countryListChange && (
                     <p className="hidden sm:block text-[10px] font-semibold text-rose-100/90">
                       {activeFlash.countryListChange.removedCountries?.length ? (

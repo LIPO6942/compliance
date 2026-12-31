@@ -12,7 +12,7 @@ import { z } from 'zod';
 import type { NewsItem, NewsFeedDiagnostics, NewsSourceDiagnostic, JortArticleFullTextResult, JortArticleMeta, JortReconstructionCursor } from '@/types/compliance';
 import Parser from 'rss-parser';
 import { LEGAL_KNOWLEDGE_BASE } from '../constants/knowledge-base';
-import { formatJortCursorForDisplay, runJortReconstructionStep } from './jort-reconstructor';
+import { formatJortCursorForDisplay, mergeJortBackwardPro, mergeJortForwardPro, runJortReconstructionStep } from './jort-reconstructor';
 import {
     isTakafulOnlyInsuranceText,
     isWithinJortRetentionWindow,
@@ -1317,16 +1317,176 @@ async function enrichJortPagesWithArticleHeaders(
     });
 }
 
-function cleanSnippetEdges(raw: string): string {
-    return raw
-        .replace(/^\.{2,}/u, '')
-        .replace(/\.{2,}$/u, '')
+const JORT_SAFE_START_TOKEN_RX = /^(?:الفصل|المادة|القانون|المرسوم|الأمر|الامر|القرار|المنشور|بناء|بعد|وبعد|تضاف|يضاف|تلغى|يلغى|تعوض|تتكفل|وتتكفل|تتكون|وعلى|على|يجب|تلتزم|يلتزم|يمنع|يمكن|تحدث|يحدث|تضبط|يضبط|تحال|Article|Art\.?|Décret|Arrêté|Loi|Décision|Circulaire|Vu|Considérant|Sur|En|Dans|Pour|Par|Sans|Tout|Toute|Tous|Toutes|Chaque|Les|Le|La|Des|Une|Un|Il|Elle|Est|Sont|Lorsque|Lorsqu['’]|Si|\(\d{1,3}\)|\d{1,3}\)|[-•*])/i;
+
+function stripSnippetEllipsisKeepFlags(raw: string): { core: string; startsMidWord: boolean; endsMidWord: boolean } {
+    const trimmed = raw.replace(/\s+/g, ' ').trim();
+    const startsMidWord = /^(?:\.{2,}|…)(?=[\p{L}\p{N}])/u.test(trimmed);
+    const endsMidWord = /(?<=[\p{L}\p{N}])(?:\.{2,}|…)$/u.test(trimmed);
+    const core = trimmed
+        .replace(/^\s*(?:\.{2,}|…)+\s*/u, '')
+        .replace(/\s*(?:\.{2,}|…)+\s*$/u, '')
+        .trim();
+    return { core, startsMidWord, endsMidWord };
+}
+
+function mergeOverlappingJortSnippets(rawSnippets: string[]): Array<{ text: string; startsMidWord: boolean; endsMidWord: boolean }> {
+    const items = rawSnippets
+        .map(s => stripSnippetEllipsisKeepFlags(s))
+        .filter(it => it.core.length >= 6);
+    if (items.length <= 1) {
+        return items.map(it => ({ text: it.core, startsMidWord: it.startsMidWord, endsMidWord: it.endsMidWord }));
+    }
+
+    const pool = items.map(it => ({ text: it.core, startsMidWord: it.startsMidWord, endsMidWord: it.endsMidWord }));
+    let mergedAny = true;
+    while (mergedAny && pool.length > 1) {
+        mergedAny = false;
+        for (let i = 0; i < pool.length && !mergedAny; i++) {
+            for (let j = 0; j < pool.length && !mergedAny; j++) {
+                if (i === j) continue;
+                const mf = mergeJortForwardPro(pool[i].text, pool[j].text, { minChars: 9, minWords: 2 });
+                if (mf && mf.trim().length > pool[i].text.trim().length + 2) {
+                    const mTrim = mf.trim();
+                    const jContainedEnd = mTrim.endsWith(pool[j].text.trim().slice(-Math.min(12, pool[j].text.trim().length)));
+                    pool[i] = {
+                        text: mTrim,
+                        startsMidWord: pool[i].startsMidWord,
+                        endsMidWord: jContainedEnd ? pool[j].endsMidWord : pool[i].endsMidWord,
+                    };
+                    pool.splice(j, 1);
+                    mergedAny = true;
+                    break;
+                }
+                const mb = mergeJortBackwardPro(pool[i].text, pool[j].text);
+                if (mb && mb.trim().length > pool[i].text.trim().length + 2) {
+                    const mTrim = mb.trim();
+                    const jContainedStart = mTrim.startsWith(pool[j].text.trim().slice(0, Math.min(12, pool[j].text.trim().length)));
+                    pool[i] = {
+                        text: mTrim,
+                        startsMidWord: jContainedStart ? pool[j].startsMidWord : pool[i].startsMidWord,
+                        endsMidWord: pool[i].endsMidWord,
+                    };
+                    pool.splice(j, 1);
+                    mergedAny = true;
+                    break;
+                }
+            }
+        }
+    }
+    return pool;
+}
+
+function cleanSingleJortSnippet(input: { text: string; startsMidWord: boolean; endsMidWord: boolean }): string {
+    let text = input.text
         .replace(/^[^"»\n]*["»]\.\s*/u, '')
-        .replace(/\s+(?:ا?لفص|ا?لف|بن|عن|من|على|في|[\u0621-\u064A])\s*$/u, '')
-        .replace(/^\s*[-–:]\s*/, '')
+        .replace(/^\s*[-–:*•]+\s*/, '')
         .replace(/…/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
+    if (!text) return '';
+
+    if (input.startsMidWord) {
+        // Sauter à un début de phrase/article explicite s'il apparaît tôt dans l'extrait
+        const sentStart = text.match(/^(?:[\s\S]{1,55}?)[.!؟؛:]\s+(?=(?:الفصل|Article|Art\.?|[\p{L}\p{N}(]))/u);
+        if (sentStart && text.length - sentStart[0].length >= 20) {
+            text = text.slice(sentStart[0].length).trim();
+        } else {
+            const firstTok = text.split(/\s+/)[0] || '';
+            if (firstTok && !JORT_SAFE_START_TOKEN_RX.test(firstTok)) {
+                const rest = text.slice(firstTok.length).trim();
+                if (rest.length >= 16) text = rest;
+            }
+        }
+    }
+
+    if (input.endsMidWord) {
+        const lastSpace = text.lastIndexOf(' ');
+        if (lastSpace >= 16) {
+            const lastTok = text.slice(lastSpace + 1);
+            if (!/[.!؟؛»")\d%]$/.test(lastTok)) {
+                text = text.slice(0, lastSpace).trim();
+            }
+        }
+    }
+
+    // Nettoyer d'éventuelles particules tronquées ou orphelines en fin de fragment (AR/FR)
+    text = text
+        .replace(/\s+(?:ا?لفص|ا?لف|بن|عن|من|على|في|إلى|الى|و|ب|ل|[\u0621-\u064A]|de|du|des|et|ou|à|au|le|la|les|par|pour|un|une)\s*$/iu, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    return text;
+}
+
+function cleanSnippetEdges(raw: string): string {
+    const parsed = stripSnippetEllipsisKeepFlags(raw);
+    return cleanSingleJortSnippet({ text: parsed.core, startsMidWord: parsed.startsMidWord, endsMidWord: parsed.endsMidWord });
+}
+
+async function restoreCutJortSnippetEdges(
+    entry: { text: string; startsMidWord: boolean; endsMidWord: boolean },
+    searchBaseUrl: string,
+    year: number,
+    issue: number,
+    page: number,
+    language: 'ar' | 'fr',
+    apiKey?: string
+): Promise<{ text: string; startsMidWord: boolean; endsMidWord: boolean }> {
+    if (!entry.startsMidWord && !entry.endsMidWord) return entry;
+    let cur = { ...entry };
+    const issueNo = String(issue).padStart(3, '0');
+    const runProbe = async (qStr: string): Promise<Array<{ text: string; startsMidWord: boolean; endsMidWord: boolean }>> => {
+        const params = new URLSearchParams({
+            q: qStr,
+            collection: 'journal-officiel',
+            year: String(year),
+            sort: 'newest',
+            limit: '25',
+        });
+        if (language === 'fr') params.set('lang', 'fr');
+        try {
+            const resp = await fetchJortJson<JortSearchResponse>(
+                `${searchBaseUrl}?${params.toString()}`,
+                'restauration extrait JORT',
+                { apiKey }
+            );
+            return (resp.results || [])
+                .filter(r =>
+                    r.collection === 'journal-officiel'
+                    && String(r.issue || '').padStart(3, '0') === issueNo
+                    && Number(toWesternDigits(String(r.page || ''))) === page
+                )
+                .map(r => decodeHtmlEntities(r.snippet || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim())
+                .filter(Boolean)
+                .map(s => stripSnippetEllipsisKeepFlags(s))
+                .map(p => ({ text: p.core, startsMidWord: p.startsMidWord, endsMidWord: p.endsMidWord }));
+        } catch {
+            return [];
+        }
+    };
+
+    if (cur.startsMidWord) {
+        const rawToks = cur.text.split(/\s+/).filter(Boolean);
+        // Ignorer le tout premier mot potentiellement coupé pour ancrer la recherche sur les 3 mots intacts suivants
+        const anchorToks = rawToks.slice(1, 4).filter(w => w.length >= 2);
+        if (anchorToks.length >= 2) {
+            const hits = await runProbe(`"${anchorToks.join(' ')}"`);
+            for (const h of hits) {
+                const mb = mergeJortBackwardPro(cur.text, h.text);
+                if (mb && mb.trim().length > cur.text.trim().length + 1) {
+                    const mTrim = mb.trim();
+                    const hHead = h.text.slice(0, Math.min(12, h.text.length));
+                    cur = {
+                        text: mTrim,
+                        startsMidWord: mTrim.startsWith(hHead) ? h.startsMidWord : cur.startsMidWord,
+                        endsMidWord: cur.endsMidWord,
+                    };
+                    break;
+                }
+            }
+        }
+    }
+    return cur;
 }
 
 function extractCodeInsuranceRefs(rawText: string): string[] {
@@ -1705,10 +1865,11 @@ function buildCoherentJortTitleAndExcerpt(
     heading: string,
     opening: string,
     clauses: string[],
-    articleLabel: string
+    articleLabel: string,
+    atStartComplete = false
 ): { titleExcerpt: string; description: string } {
     const cleanOpening = trimToCoherentJortBoundaries(opening, {
-        atStartComplete: true,
+        atStartComplete,
         atEndComplete: false,
         minKeepChars: 30,
     });
@@ -2482,11 +2643,32 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
 
             for (const group of mergedGroups) {
                 const matchedHeadings = selectRelevantArticleHeadings(group);
-                const cleanDomainPhrases = group.snippets.map(cleanSnippetEdges).filter(p => p.length >= 10);
+                const mergedSnips = mergeOverlappingJortSnippets(group.snippets);
+                const rankedMergedSnips = [...mergedSnips].sort((a, b) => {
+                    const scoreSnip = (s: { text: string; startsMidWord: boolean; endsMidWord: boolean }) => {
+                        const normS = normalizeComplianceSearchText(s.text);
+                        const hasIns = !isFalsePositiveAssuranceContext(normS) && (hasExplicitInsuranceSectorTerms(normS) || /assurance|تامين|التامين/.test(normS));
+                        return (s.startsMidWord ? 0 : 4)
+                            + (s.endsMidWord ? 0 : 2)
+                            + (hasIns ? 3 : 0)
+                            + (s.text.length >= 35 ? 1 : 0);
+                    };
+                    return scoreSnip(b) - scoreSnip(a) || b.text.length - a.text.length;
+                });
+                const cleanDomainPhrases = rankedMergedSnips
+                    .map(cleanSingleJortSnippet)
+                    .filter(p => p.length >= 12);
 
                 if (matchedHeadings.length === 0) {
-                    const fallbackSrc = cleanDomainPhrases.slice(0, 2).join(' — ');
-                    if (!fallbackSrc || isTakafulOnlyInsuranceText(fallbackSrc)) continue;
+                    const primaryRaw = rankedMergedSnips[0];
+                    if (!primaryRaw) continue;
+                    const primaryClean = cleanSingleJortSnippet(primaryRaw);
+                    if (!primaryClean || isTakafulOnlyInsuranceText(primaryClean)) continue;
+                    const secondaryDistinct = cleanDomainPhrases.slice(1).find(p => {
+                        const probe = normalizeComplianceSearchText(p).slice(0, 18);
+                        return probe.length >= 10 && !normalizeComplianceSearchText(primaryClean).includes(probe);
+                    });
+                    const descSrc = secondaryDistinct ? `${primaryClean} — ${secondaryDistinct}` : primaryClean;
                     const codeRefs = extractCodeInsuranceRefs(group.snippets.join(' '));
                     const normAll = normalizeComplianceSearchText(group.snippets.join(' '));
                     const baseLabel = group.language === 'ar' ? 'مقتضى بالرائد الرسمي' : 'Dispositions réglementaires';
@@ -2503,8 +2685,8 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
                         articleLabel,
                         codeReference: codeRefs[0],
                         textAnchor: group.searchTerms[0] || (group.language === 'ar' ? 'التأمين' : 'assurance'),
-                        rawTitle: fallbackSrc,
-                        rawDescription: fallbackSrc,
+                        rawTitle: primaryClean,
+                        rawDescription: descSrc,
                         seedSnippets: group.snippets,
                         isSectorAssurance: !isFalsePositiveAssuranceContext(normAll) && (hasExplicitInsuranceSectorTerms(normAll) || /assurance|reassurance|réassurance|bancassurance|cga|تامين|التامين|ضحايا حوادث المرور/.test(normAll)),
                         isCoreCompliance: /(blanchiment|financement du terrorisme|lcb-ft|lab-ft|ctaf|cnlct|غسل الاموال|تمويل الارهاب|لجنة التحاليل المالية)/.test(normAll),
@@ -2623,6 +2805,58 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
                 ? cand.seedSnippets.slice(0, 3)
                 : cand.group.snippets;
 
+            const mergedScoped = mergeOverlappingJortSnippets(scopedSeeds);
+            const rankedScoped = [...mergedScoped].sort((a, b) => {
+                const scoreSnip = (s: { text: string; startsMidWord: boolean; endsMidWord: boolean }) => {
+                    const normS = normalizeComplianceSearchText(s.text);
+                    const hasIns = !isFalsePositiveAssuranceContext(normS) && (hasExplicitInsuranceSectorTerms(normS) || /assurance|تامين|التامين/.test(normS));
+                    return (s.startsMidWord ? 0 : 4) + (s.endsMidWord ? 0 : 2) + (hasIns ? 3 : 0);
+                };
+                return scoreSnip(b) - scoreSnip(a) || b.text.length - a.text.length;
+            });
+            let repairedPrimary = rankedScoped[0] ? { ...rankedScoped[0] } : null;
+            if (!cand.v1Pages && cand.articleNum === undefined && repairedPrimary && repairedPrimary.startsMidWord) {
+                repairedPrimary = await restoreCutJortSnippetEdges(
+                    repairedPrimary,
+                    activeSearchBase,
+                    cand.year,
+                    cand.issue,
+                    cand.group.page,
+                    cand.group.language,
+                    searchMode === 'auth-api' ? apiKey : undefined
+                );
+            }
+            const reconSeeds = repairedPrimary && (!rankedScoped[0] || repairedPrimary.text.length > rankedScoped[0].text.length || !repairedPrimary.startsMidWord)
+                ? [repairedPrimary.text, ...scopedSeeds]
+                : scopedSeeds;
+
+            const cutLeadingTokens = new Set(
+                scopedSeeds
+                    .map(s => stripSnippetEllipsisKeepFlags(s))
+                    .filter(p => p.startsMidWord)
+                    .map(p => normalizeComplianceSearchText(p.core.split(/\s+/)[0] || ''))
+                    .filter(Boolean)
+            );
+            if (repairedPrimary?.startsMidWord) {
+                const firstRepTok = normalizeComplianceSearchText(repairedPrimary.text.split(/\s+/)[0] || '');
+                if (firstRepTok) cutLeadingTokens.add(firstRepTok);
+            }
+            const stripKnownCutLead = (rawText: string): string => {
+                const cleaned = rawText.replace(/^\s*(?:\.{2,}|…)+\s*/u, '').trim();
+                const firstTok = cleaned.split(/\s+/)[0] || '';
+                const normFirst = normalizeComplianceSearchText(firstTok);
+                if (
+                    firstTok
+                    && normFirst
+                    && cutLeadingTokens.has(normFirst)
+                    && !JORT_SAFE_START_TOKEN_RX.test(firstTok)
+                    && cleaned.length - firstTok.length >= 16
+                ) {
+                    return cleaned.slice(firstTok.length).trim();
+                }
+                return cleaned;
+            };
+
             let extracted: JortExtractedArticle | null = null;
             if (cand.v1Pages) {
                 extracted = sliceJortArticleFromIssuePages(cand.v1Pages, cand.group.page, cand.articleNum);
@@ -2636,7 +2870,7 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
                     language: cand.group.language,
                     articleNum: cand.articleNum,
                     maxCalls: 10,
-                    seedSnippets: scopedSeeds,
+                    seedSnippets: reconSeeds,
                 });
                 if (extracted?.discoveredArticleNum && cand.articleNum === undefined) {
                     cand.articleNum = extracted.discoveredArticleNum;
@@ -2663,16 +2897,38 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
                 continue;
             }
 
+            let restoredTitle: string | null = null;
+            let restoredDesc: string | null = null;
+            if (!extracted && repairedPrimary) {
+                const repairedClean = cleanSingleJortSnippet(repairedPrimary);
+                if (repairedClean.length >= 14) {
+                    restoredTitle = repairedClean;
+                    const extraClean = rankedScoped
+                        .slice(1)
+                        .map(cleanSingleJortSnippet)
+                        .find(p => {
+                            const probe = normalizeComplianceSearchText(p).slice(0, 18);
+                            return p.length >= 14 && probe.length >= 10 && !normalizeComplianceSearchText(repairedClean).includes(probe);
+                        });
+                    restoredDesc = extraClean ? `${repairedClean} — ${extraClean}` : repairedClean;
+                }
+            }
+
+            const hasProvenStart = Boolean(extracted && (extracted.heading || extracted.discoveredArticleNum || cand.articleNum));
+            const safeExtractedOpening = extracted && !hasProvenStart
+                ? stripKnownCutLead(extracted.opening)
+                : (extracted?.opening || '');
             const coherent = extracted
                 ? buildCoherentJortTitleAndExcerpt(
                     extracted.heading,
-                    extracted.opening,
+                    safeExtractedOpening,
                     extracted.clauses,
-                    cand.articleLabel
+                    cand.articleLabel,
+                    hasProvenStart
                 )
                 : {
-                    titleExcerpt: trimToCoherentJortBoundaries(cand.rawTitle, { atStartComplete: false, atEndComplete: true, minKeepChars: 14 }) || cand.articleLabel,
-                    description: trimToCoherentJortBoundaries(cand.rawDescription, { atStartComplete: false, atEndComplete: false, minKeepChars: 24 }) || cand.rawDescription,
+                    titleExcerpt: trimToCoherentJortBoundaries(stripKnownCutLead(restoredTitle || cand.rawTitle), { atStartComplete: false, atEndComplete: false, minKeepChars: 14 }) || cand.articleLabel,
+                    description: trimToCoherentJortBoundaries(stripKnownCutLead(restoredDesc || cand.rawDescription), { atStartComplete: false, atEndComplete: false, minKeepChars: 24 }) || restoredDesc || cand.rawDescription,
                 };
 
             const nativeLang: 'ar' | 'fr' = /[\u0600-\u06FF]/.test(`${coherent.titleExcerpt} ${coherent.description}`)
