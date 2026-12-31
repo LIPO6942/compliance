@@ -23,7 +23,7 @@ const NewsContext = createContext<NewsContextType | undefined>(undefined);
 
 const NEWS_AUTO_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
 const DISMISSED_NEWS_STORAGE_KEY = 'mae_dismissed_news_ids_v1';
-const RETAINED_JORT_STORAGE_KEY = 'mae_retained_jort_items_v2';
+const RETAINED_JORT_STORAGE_KEY = 'mae_retained_jort_items_v3';
 
 function getItemFullTextForFilter(item: NewsItem): string {
   return [
@@ -114,20 +114,34 @@ function mergeNewsWithRetainedJort(freshItems: NewsItem[], storedJortItems: News
   const freshOther = cleanFresh.filter((item) => item.source !== 'JORT');
   const jortByKey = new Map<string, NewsItem>();
 
+  const freshDateByIssue = new Map<string, string>();
   for (const item of freshJort) {
     jortByKey.set(getJortCanonicalKey(item), item);
+    if (item.jortMeta && /^\d{4}-\d{2}-\d{2}$/.test(item.date)) {
+      freshDateByIssue.set(`${item.jortMeta.year}:${item.jortMeta.issue}`, item.date);
+    }
   }
 
   for (const oldItem of filterValidRetainedJortItems(storedJortItems, nowMs)) {
     const key = getJortCanonicalKey(oldItem);
-    if (!jortByKey.has(key) && !freshJort.some((f) => f.id === oldItem.id)) {
-      jortByKey.set(key, oldItem);
+    const issueKey = oldItem.jortMeta ? `${oldItem.jortMeta.year}:${oldItem.jortMeta.issue}` : '';
+    const syncedDate = issueKey ? freshDateByIssue.get(issueKey) : undefined;
+    const candidateOld = syncedDate && syncedDate !== oldItem.date ? { ...oldItem, date: syncedDate } : oldItem;
+    if (!isWithinJortRetentionWindow(candidateOld.date, nowMs, JORT_RETENTION_DAYS)) continue;
+    if (!jortByKey.has(key) && !freshJort.some((f) => f.id === candidateOld.id)) {
+      jortByKey.set(key, candidateOld);
     }
   }
 
   const mergedJort = Array.from(jortByKey.values()).sort((a, b) => {
     const dateDiff = (new Date(b.date).getTime() || 0) - (new Date(a.date).getTime() || 0);
     if (dateDiff !== 0) return dateDiff;
+    if (a.source === 'JORT' && b.source === 'JORT') {
+      const yearDiff = (b.jortMeta?.year || 0) - (a.jortMeta?.year || 0);
+      if (yearDiff !== 0) return yearDiff;
+      const issueDiff = Number(b.jortMeta?.issue || 0) - Number(a.jortMeta?.issue || 0);
+      if (issueDiff !== 0) return issueDiff;
+    }
     return (b.score || 0) - (a.score || 0);
   });
 

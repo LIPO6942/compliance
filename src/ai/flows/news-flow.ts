@@ -2584,9 +2584,10 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             .slice(0, 10);
 
         const missingDateIssues = distinctIssues.filter(entry => !datesByIssue.has(`${entry.year}:${entry.issue}`));
-        if (missingDateIssues.length > 0) {
+        for (let i = 0; i < missingDateIssues.length; i += 3) {
+            const batch = missingDateIssues.slice(i, i + 3);
             await Promise.allSettled(
-                missingDateIssues.map(async entry => {
+                batch.map(async entry => {
                     const realDate = await fetchJortIssueDateFromApi(
                         entry.year,
                         entry.issue,
@@ -2598,6 +2599,7 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
                     }
                 })
             );
+            if (i + 3 < missingDateIssues.length) await sleepMs(120);
         }
 
         const hitsByIssue = new Map<string, { year: number; issue: number; issueDate: string; hits: JortValidHit[] }>();
