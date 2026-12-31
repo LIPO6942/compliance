@@ -165,13 +165,16 @@ function hasExplicitInsuranceSectorTerms(normalizedText: string): boolean {
 
 function isJortBudgetTableOnly(rawText: string): boolean {
     const normalized = normalizeComplianceSearchText(rawText);
+    const hasNormativeClause = /(?:الفصل\s+(?:\d+|الأول|الاول)\s*[-–:.]|Article\s+(?:\d+|1er|premier)\s*[-–:.]|أمر|مرسوم|قرار|تضاف|يضاف|يلغى|تلغى|ينقح|تنقح|تتكفل|تحدث|يحدث|décret|decret|arrêté|arrete|loi\s+n°)/i.test(rawText);
     const looksLikeTable = /\|\s*\d[\d\s]{2,}\s*\|/.test(rawText)
         || /\|\s*\|\s*\|/.test(rawText)
         || /^\s*\d+\s*\|/.test(rawText.trim())
         || normalized.includes(normalizeComplianceSearchText('رقم الفصل |'))
         || normalized.includes(normalizeComplianceSearchText('بيان المداخيل'));
-    if (!looksLikeTable) return false;
-    const hasNormativeClause = /(?:الفصل\s+(?:\d+|الأول|الاول)\s*[-–]|Article\s+(?:\d+|1er|premier)\s*[-–]|أمر|مرسوم|قرار|تضاف|يلغى|تلغى|ينقح|تنقح|تتكفل|تحدث|يحدث|décret|decret|arrêté|arrete|loi\s+n°)/i.test(rawText);
+    const looksLikeAnnexScheduleCode =
+        /(?:\+[jJ]\s*\d{1,3}\b|\b[jJ]\s*\+\s*\d{1,3}\b|\b[A-Z]{3,}\d{2,}\b)/.test(rawText)
+        && /(?:سنوي|شهري|ثلاثي|سداسي|المرجعي|annuel|mensuel|trimestriel|semestriel|échéance|echeance|délai|delai|tableau|annexe|ملحق|جدول)/i.test(rawText);
+    if (!looksLikeTable && !looksLikeAnnexScheduleCode) return false;
     return !hasNormativeClause;
 }
 
@@ -2387,6 +2390,80 @@ async function fetchJortIssueDatesMap(): Promise<Map<string, string>> {
     return map;
 }
 
+const JORT_MONTH_NAME_MAP: Record<string, number> = {
+    'جانفي': 1, 'يناير': 1, 'janvier': 1,
+    'فيفري': 2, 'فبراير': 2, 'fevrier': 2, 'février': 2,
+    'مارس': 3, 'mars': 3,
+    'أفريل': 4, 'افريل': 4, 'أبريل': 4, 'ابريل': 4, 'avril': 4,
+    'ماي': 5, 'مايو': 5, 'mai': 5,
+    'جوان': 6, 'يونيو': 6, 'juin': 6,
+    'جويلية': 7, 'جويليه': 7, 'يوليو': 7, 'juillet': 7,
+    'أوت': 8, 'اوت': 8, 'أغسطس': 8, 'اغسطس': 8, 'aout': 8, 'août': 8,
+    'سبتمبر': 9, 'septembre': 9,
+    'أكتوبر': 10, 'اكتوبر': 10, 'octobre': 10,
+    'نوفمبر': 11, 'novembre': 11,
+    'ديسمبر': 12, 'decembre': 12, 'décembre': 12,
+};
+
+function parseJortMastheadDate(rawText: string, expectedYear: number): string | null {
+    const clean = toWesternDigits(rawText).replace(/[\u064B-\u065F\u0670\u0640]/g, '');
+    const rx = /\b(\d{1,2})\s+([A-Za-zÀ-ÿ\u0621-\u064A]+)\s+(20\d{2})\b/g;
+    let m: RegExpExecArray | null;
+    while ((m = rx.exec(clean)) !== null) {
+        const day = Number(m[1]);
+        const rawMonth = m[2].toLowerCase();
+        const year = Number(m[3]);
+        const month = JORT_MONTH_NAME_MAP[rawMonth];
+        if (!month || year !== expectedYear || day < 1 || day > 31) continue;
+        return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+    return null;
+}
+
+async function fetchJortIssueDateFromApi(
+    year: number,
+    issue: number,
+    searchBaseUrl: string,
+    apiKey?: string
+): Promise<string | null> {
+    const padded = String(issue).padStart(3, '0');
+    const attempts: Array<{ q: string; lang?: 'fr' }> = [
+        { q: `"عدد ${issue}" "${year}"` },
+        { q: `"N° ${issue}" "${year}"`, lang: 'fr' },
+    ];
+    for (const att of attempts) {
+        const params = new URLSearchParams({
+            q: att.q,
+            collection: 'journal-officiel',
+            year: String(year),
+            sort: 'newest',
+            limit: '25',
+        });
+        if (att.lang) params.set('lang', att.lang);
+        try {
+            const resp = await fetchJortJson<JortSearchResponse>(
+                `${searchBaseUrl}?${params.toString()}`,
+                `date JORT ${issue}/${year}`,
+                { apiKey }
+            );
+            const mastheads = (resp.results || []).filter(r =>
+                r.collection === 'journal-officiel'
+                && String(r.issue || '').padStart(3, '0') === padded
+                && Number(toWesternDigits(String(r.page || ''))) >= 1
+                && Number(toWesternDigits(String(r.page || ''))) <= 3
+            );
+            for (const r of mastheads) {
+                const sn = decodeHtmlEntities(r.snippet || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+                const parsed = parseJortMastheadDate(sn, year);
+                if (parsed) return parsed;
+            }
+        } catch {
+            // Repli transparent vers Juridoc / interpolation si cette sonde échoue
+        }
+    }
+    return null;
+}
+
 function resolveJortIssueDate(
     year: number,
     issue: number,
@@ -2499,6 +2576,30 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
         const fallbackNewestDate = getTunisDate(index?.generated_at);
 
         // Conserver toutes les éditions JORT pertinentes non expirées (fenêtre JORT_RETENTION_DAYS = 60 j)
+        const activeSearchBase = searchMode === 'auth-api' ? JORT_AUTH_SEARCH_API_URL : JORT_PUBLIC_SEARCH_API_URL;
+        const distinctIssues = Array.from(
+            new Map(validHits.map(hit => [`${hit.year}:${hit.issue}`, { year: hit.year, issue: hit.issue }])).values()
+        )
+            .sort((a, b) => b.year - a.year || b.issue - a.issue)
+            .slice(0, 10);
+
+        const missingDateIssues = distinctIssues.filter(entry => !datesByIssue.has(`${entry.year}:${entry.issue}`));
+        if (missingDateIssues.length > 0) {
+            await Promise.allSettled(
+                missingDateIssues.map(async entry => {
+                    const realDate = await fetchJortIssueDateFromApi(
+                        entry.year,
+                        entry.issue,
+                        activeSearchBase,
+                        searchMode === 'auth-api' ? apiKey : undefined
+                    );
+                    if (realDate) {
+                        datesByIssue.set(`${entry.year}:${entry.issue}`, realDate);
+                    }
+                })
+            );
+        }
+
         const hitsByIssue = new Map<string, { year: number; issue: number; issueDate: string; hits: JortValidHit[] }>();
         validHits.forEach(hit => {
             const key = `${hit.year}:${hit.issue}`;
@@ -2520,7 +2621,6 @@ async function fetchFromJortLatestIssues(): Promise<NewsItem[]> {
             return [];
         }
 
-        const activeSearchBase = searchMode === 'auth-api' ? JORT_AUTH_SEARCH_API_URL : JORT_PUBLIC_SEARCH_API_URL;
         const apiKeyForDashboard = process.env.JORT_API_KEY?.trim();
 
         type PreparedIssueCandidate = {
@@ -4054,6 +4154,10 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
             if (dateB !== dateA) {
                 return dateB - dateA;
             }
+            const yearDiff = (b.jortMeta?.year || 0) - (a.jortMeta?.year || 0);
+            if (yearDiff !== 0) return yearDiff;
+            const issueDiff = Number(b.jortMeta?.issue || 0) - Number(a.jortMeta?.issue || 0);
+            if (issueDiff !== 0) return issueDiff;
             const jortAssuranceA = isInsuranceItem(a) ? 1 : 0;
             const jortAssuranceB = isInsuranceItem(b) ? 1 : 0;
             if (jortAssuranceB !== jortAssuranceA) {
@@ -4073,7 +4177,14 @@ async function fetchComplianceNewsFlowWithDiagnostics(): Promise<{
         if (recentFlashB !== recentFlashA) {
             return recentFlashB - recentFlashA;
         }
-        return dateB - dateA;
+        if (dateB !== dateA) return dateB - dateA;
+        if (a.source === 'JORT' && b.source === 'JORT') {
+            const yearDiff = (b.jortMeta?.year || 0) - (a.jortMeta?.year || 0);
+            if (yearDiff !== 0) return yearDiff;
+            const issueDiff = Number(b.jortMeta?.issue || 0) - Number(a.jortMeta?.issue || 0);
+            if (issueDiff !== 0) return issueDiff;
+        }
+        return 0;
     };
 
     // Séparer JORT (onglet indépendant dans l'UI), Tunisie hors-JORT (plafonné à 25), et International

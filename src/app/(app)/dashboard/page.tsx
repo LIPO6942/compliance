@@ -299,10 +299,23 @@ export default function DashboardPage() {
         )
       ) && !dismissedFlashIds.includes(n.id))
       .sort((a, b) => {
-        const dateDiff = new Date(b.date).getTime() - new Date(a.date).getTime();
+        const tsOf = (d?: string) => {
+          const t = d ? new Date(d).getTime() : 0;
+          return Number.isFinite(t) ? t : 0;
+        };
+        const dateDiff = tsOf(b.date) - tsOf(a.date);
         if (dateDiff !== 0) return dateDiff;
+        if (a.source === 'JORT' && b.source === 'JORT') {
+          const yearDiff = (b.jortMeta?.year || 0) - (a.jortMeta?.year || 0);
+          if (yearDiff !== 0) return yearDiff;
+          const issueDiff = Number(b.jortMeta?.issue || 0) - Number(a.jortMeta?.issue || 0);
+          if (issueDiff !== 0) return issueDiff;
+        }
         const assuranceDiff = (isInsuranceItem(b) ? 1 : 0) - (isInsuranceItem(a) ? 1 : 0);
         if (assuranceDiff !== 0) return assuranceDiff;
+        if (a.source === 'JORT' && b.source === 'JORT') {
+          return (a.jortMeta?.page || 0) - (b.jortMeta?.page || 0);
+        }
         return 0;
       });
   }, [displayableNews, dismissedFlashIds, isInsuranceItem]);
@@ -2720,7 +2733,7 @@ export default function DashboardPage() {
                     return (
                       <>
                         <h4
-                          dir="auto"
+                          dir={jortTitleParts ? "ltr" : "auto"}
                           className="text-xs sm:text-sm font-bold text-white leading-snug line-clamp-2 sm:line-clamp-none pr-5 lg:pr-0"
                           title={isInsuranceItem(activeFlash) ? "Texte officiel prioritaire - Secteur Assurances" : undefined}
                         >
