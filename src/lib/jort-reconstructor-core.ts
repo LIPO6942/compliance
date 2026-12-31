@@ -2262,12 +2262,28 @@ export async function runJortReconstructionStep(params: {
                 }
             }
             const last2Ctx = tailWordsN.slice(-2).join(' ');
-            const hasSubstantiveCtx = /[:\d%]\s*$/.test(text.trimEnd()) || /[:\d%]|دينار|دنانير|مليم|شهر|شهرا|أشهر|يوم|يوما|عام|سنة|dinar|dinars|mois|jour|jours|an|ans/i.test(last2Ctx);
+            const unitOrNumRx = /[:\d%]|دينار|دنانير|مليم|شهر|شهرا|أشهر|يوم|يوما|عام|سنة|dinar|dinars|mois|jour|jours|an|ans/i;
+            const probeHasUnitOrNum = unitOrNumRx.test(probeKey);
+            let hasSubstantiveCtx = /[:\d%]\s*$/.test(text.trimEnd()) || unitOrNumRx.test(last2Ctx);
             if (!probeKey || (rawDropLen === 0 && probeKey.length < (hasSubstantiveCtx ? 22 : 18))) return null;
             const cutoff = nFullText.length - probeKey.length - 8;
             if (cutoff < 12) return null;
             const prevPos = nFullText.lastIndexOf(probeKey, cutoff);
             if (prevPos < 0) return null;
+            if (!hasSubstantiveCtx && probeHasUnitOrNum) {
+                const curMatchKey = alignKeyLen > 0 ? probeKey.slice(0, alignKeyLen) : probeKey;
+                const curPos = curMatchKey ? nFullText.lastIndexOf(curMatchKey) : -1;
+                const prevLeadToks = nFullText.slice(Math.max(0, prevPos - 28), prevPos).trim().split(/\s+/).filter(Boolean).slice(-2);
+                const curLeadToks = curPos > 0 ? nFullText.slice(Math.max(0, curPos - 28), curPos).trim().split(/\s+/).filter(Boolean).slice(-2) : [];
+                if (
+                    prevLeadToks.length >= 1 &&
+                    curLeadToks.length >= 1 &&
+                    tokensEquiv(prevLeadToks[prevLeadToks.length - 1], curLeadToks[curLeadToks.length - 1])
+                ) {
+                    // Same currency/time/number amount appeared right before this repeated clause (e.g. Bullet 5 vs Bullet 3 both "ثلاثة (3) دينار") -> NEVER blindly copy the earlier bullet!
+                    hasSubstantiveCtx = true;
+                }
+            }
             const afterNormIdx = prevPos + (alignKeyLen > 0 ? alignKeyLen : probeKey.length);
             const rawAfterStart = afterNormIdx > 0 && afterNormIdx - 1 < emFull.length ? emFull[afterNormIdx - 1] : -1;
             if (rawAfterStart < 0 || rawAfterStart >= text.length) return null;
